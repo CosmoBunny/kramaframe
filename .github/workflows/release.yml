@@ -31,7 +31,9 @@ jobs:
             target: x86_64-apple-darwin
             name: x86_64_macos
             archive: tar.gz
-          - os: macos-14
+          # arm64 macOS runners are not available on this repo, so the arm64
+          # build is cross-compiled from the Intel macOS runner.
+          - os: macos-15-intel
             target: aarch64-apple-darwin
             name: aarch64_macos
             archive: tar.gz
