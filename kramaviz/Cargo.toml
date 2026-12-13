@@ -1,0 +1,14 @@
+[package]
+name = "kramaviz"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Terminal audio spectrum visualizer with spring/gravity-driven bars."
+
+[dependencies]
+cpal = "0.15"
+crossterm = "0.29.0"
+num-complex = "0.4"
+ratatui = { version = "0.29.0", default-features = false, features = ["crossterm"] }
+ringbuf = "0.3"
+rustfft = "6.2"

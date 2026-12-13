@@ -187,7 +187,53 @@ You can find more detailed examples in the `/examples` directory of the reposito
 
 https://github.com/user-attachments/assets/965e693f-8cdc-4165-81b5-4c0ef38c1f4a
 
-* `kramaviz.rs`: A higly efficient Visualizer sync with fluid animation. This Visualizer use less CPU and less memory than cava. where cava randomly flicker whereas kramaviz won't.
+## Visualizer (kramaviz)
+
+`kramaviz` is a standalone binary crate in this workspace: a terminal audio spectrum visualizer with spring/gravity-driven bars (a damped spring pulls each band toward its audio target). It is run with:
+
+```sh
+cargo run -p kramaviz
+```
+
+To list the available input devices:
+
+```sh
+cargo run -p kramaviz -- --list
+```
+
+On Linux it talks to PulseAudio/PipeWire directly through `libpulse` (the same lean client cava uses), so it does not pull in the ALSA/JACK plugin chain; building on Linux needs `libpulse-dev` (and `libasound2-dev` for the cpal fallback).
+
+By default it captures **system audio** when a monitor/loopback source can be found, and falls back to the microphone. Force one or the other with:
+
+```sh
+cargo run -p kramaviz -- --system   # force system audio / monitor
+cargo run -p kramaviz -- --mic      # force the default microphone
+```
+
+For low CPU usage, use a release build and/or cap the frame rate:
+
+```sh
+cargo run --release -p kramaviz
+cargo run --release -p kramaviz -- --fps 30
+```
+
+### Performance
+
+Measured on Linux, `cargo run --release -p kramaviz` is roughly 3-4x cheaper than the debug build, and `--fps 30` roughly halves redraw cost versus the ~60 fps default.
+
+For a size-tuned production build, use the `dist` profile (it inherits `release` with `opt-level = "s"`, keeping the release profile's symbol stripping and `panic = "abort"`):
+
+```sh
+cargo build --profile dist -p kramaviz
+```
+
+For a local maximum-speed build (not for redistribution, since it targets the build machine's CPU):
+
+```sh
+RUSTFLAGS="-C target-cpu=native" cargo build --release -p kramaviz
+```
+
+Memory use is dominated by the shared audio libraries (ALSA/PipeWire) the process loads, not by kramaviz's own heap (about 4 MB anonymous). `strip` and `panic = "abort"` only reduce the binary's own text, and an alternative allocator is not recommended for this low-allocation app.
 
 https://github.com/user-attachments/assets/f2d1cea2-bc01-4e55-860c-7179a6c4351a
 

@@ -17,10 +17,11 @@ jobs:
     steps:
     - uses: actions/checkout@v4
     
+    # ALSA is required by kramaviz's audio backend (cpal); the workspace build below builds it too.
     - name: Install ALSA dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y libasound2-dev
+        sudo apt-get install -y libasound2-dev libpulse-dev
 
     - name: Build
       run: cargo build --verbose

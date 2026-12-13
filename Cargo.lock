@@ -538,9 +538,17 @@ name = "kramaframe"
 version = "0.2.3"
 dependencies = [
  "cand",
- "cpal",
  "crossterm 0.29.0",
  "libm",
+ "ratatui",
+]
+
+[[package]]
+name = "kramaviz"
+version = "0.1.0"
+dependencies = [
+ "cpal",
+ "crossterm 0.29.0",
  "num-complex",
  "ratatui",
  "ringbuf",
