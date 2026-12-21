@@ -37,6 +37,7 @@ cargo build --release -p kramatop
 | `2` / `6` | Show GPU as a panel / graph. |
 | `3` / `7` | Show CPU as a panel / graph. |
 | `4` / `8` | Show RAM as a panel / graph. |
+| `9` | Cycle graph style; also available as menu entry `9` (braille, eighths, quadrants, legacy). |
 | `-` / `+` | Slower / faster refresh interval. |
 | `h`, `?` | Toggle help. |
 | `t` | Cycle theme. |
@@ -54,8 +55,9 @@ cargo build --release -p kramatop
 Panels tile into an adaptive grid (1 = full width, 2 = side by side,
 3 = two on top and one below, 4 = 2x2) and reflow with an animated
 shrink/grow when one is toggled. The first resize or move switches to a
-free-form arrangement where boxes stay inside the terminal and cannot overlap
-their neighbours; the focused panel is marked with `█` and an accent border.
+free-form arrangement where boxes stay inside the terminal, cannot overlap
+their neighbours, and stay edge-to-edge when resized or moved; the focused
+panel is marked with `█` and an accent border.
 Each panel box carries its title, an `[X]` close button top-right and a
 contextual `[action]` button bottom-right.
 

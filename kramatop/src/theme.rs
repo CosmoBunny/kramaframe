@@ -9,6 +9,8 @@ pub struct Theme {
     pub accent: Color,
     pub secondary: Color,
     pub dim: Color,
+    /// Readable secondary text: labels, key hints and inactive buttons.
+    pub muted: Color,
     pub background: Color,
 }
 
@@ -19,6 +21,7 @@ pub const THEMES: [Theme; 3] = [
         accent: Color::Rgb(136, 192, 208),
         secondary: Color::Rgb(180, 142, 173),
         dim: Color::Rgb(76, 86, 106),
+        muted: Color::Rgb(165, 178, 200),
         background: Color::Rgb(46, 52, 64),
     },
     Theme {
@@ -26,6 +29,7 @@ pub const THEMES: [Theme; 3] = [
         accent: Color::Rgb(38, 139, 210),
         secondary: Color::Rgb(211, 54, 130),
         dim: Color::Rgb(88, 110, 117),
+        muted: Color::Rgb(147, 166, 178),
         background: Color::Rgb(0, 43, 54),
     },
     Theme {
@@ -33,6 +37,7 @@ pub const THEMES: [Theme; 3] = [
         accent: Color::Rgb(220, 220, 220),
         secondary: Color::Rgb(160, 160, 160),
         dim: Color::Rgb(90, 90, 90),
+        muted: Color::Rgb(180, 180, 180),
         background: Color::Reset,
     },
 ];
@@ -56,6 +61,7 @@ impl Theme {
             accent: blend(self.background, self.accent, alpha),
             secondary: blend(self.background, self.secondary, alpha),
             dim: blend(self.background, self.dim, alpha),
+            muted: blend(self.background, self.muted, alpha),
             background: self.background,
         }
     }

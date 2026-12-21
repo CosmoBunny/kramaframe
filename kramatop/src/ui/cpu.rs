@@ -90,7 +90,7 @@ fn draw(
         return;
     }
 
-    let dim = Style::default().fg(theme.dim);
+    let dim = Style::default().fg(theme.muted);
 
     // Summary line: overall load and frequency.
     let y = inner.y;

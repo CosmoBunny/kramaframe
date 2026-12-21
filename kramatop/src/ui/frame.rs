@@ -96,7 +96,7 @@ pub fn render(
             close.x + 1,
             close.y,
             "X",
-            Style::default().fg(if focused { theme.accent } else { theme.dim }),
+            Style::default().fg(if focused { theme.accent } else { theme.muted }),
         );
         put(buf, close.x + 2, close.y, "]", border);
         // The little dash between [X] and the corner.
@@ -125,7 +125,7 @@ pub fn render(
     if let (Some(button), Some(label)) = (action_rect, action) {
         let text = format!("[{label}]");
         for (index, ch) in text.chars().enumerate() {
-            let color = if focused { theme.accent } else { theme.dim };
+            let color = if focused { theme.accent } else { theme.muted };
             put(
                 buf,
                 button.x + index as u16,

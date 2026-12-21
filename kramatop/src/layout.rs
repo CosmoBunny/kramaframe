@@ -17,8 +17,11 @@ pub enum Panel {
 
 pub const PANEL_COUNT: usize = 5;
 
-/// Entries listed in the menu (`0..=8`).
-pub const MENU_ENTRIES: usize = 9;
+/// Entries listed in the menu (`0..=9`).
+pub const MENU_ENTRIES: usize = 10;
+
+/// Menu entry that cycles the history graph glyph style.
+pub const GRAPH_STYLE_MENU: usize = 9;
 
 impl Panel {
     pub const ALL: [Panel; PANEL_COUNT] = [

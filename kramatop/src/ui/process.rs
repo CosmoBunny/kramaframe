@@ -76,7 +76,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         f.render_widget(
             Paragraph::new("no processes")
                 .alignment(Alignment::Center)
-                .style(Style::default().fg(theme.dim)),
+                .style(Style::default().fg(theme.muted)),
             message,
         );
         return;
@@ -112,7 +112,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         );
     }
 
-    let header = Row::new(HEADERS).style(Style::default().fg(theme.dim));
+    let header = Row::new(HEADERS).style(Style::default().fg(theme.muted));
     let table = Table::new(rows, widths()).header(header).column_spacing(1);
     f.render_widget(table, inner);
 }

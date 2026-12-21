@@ -11,13 +11,14 @@ use crate::theme::{Theme, blend};
 const TARGET_WIDTH: u16 = 48;
 
 /// Key hints, padded so the description column lines up.
-const KEYS: [(&str, &str); 16] = [
+const KEYS: [(&str, &str); 17] = [
     ("m               ", "menu"),
     ("0               ", "process table"),
     ("1 / 5           ", "networking / graph"),
     ("2 / 6           ", "gpu / graph"),
     ("3 / 7           ", "cpu / graph"),
     ("4 / 8           ", "ram / graph"),
+    ("9               ", "graph style (menu)"),
     ("- / +           ", "refresh interval"),
     ("g               ", "graph style"),
     ("t               ", "theme"),
@@ -86,7 +87,7 @@ pub fn render(f: &mut Frame, theme: &Theme, area: Rect, progress: f32) {
             y,
             text,
             (inner.width as usize).saturating_sub(used),
-            Style::default().fg(faded(theme.dim)),
+            Style::default().fg(faded(theme.muted)),
         );
     }
 }

@@ -12,7 +12,7 @@ use ratatui::widgets::{Block, Borders, Clear, Widget};
 
 use crate::app::App;
 use crate::fmt::SmallStr;
-use crate::layout::{MENU_ENTRIES, Panel, PanelSet};
+use crate::layout::{GRAPH_STYLE_MENU, MENU_ENTRIES, Panel, PanelSet};
 use crate::theme::{Theme, blend};
 
 /// Fully-open menu size; the animation grows toward it.
@@ -21,7 +21,7 @@ const TARGET_WIDTH: u16 = 40;
 const TARGET_HEIGHT: u16 = MENU_ENTRIES as u16 + 5;
 
 /// Key hints, one per footer row so they fit the narrow box.
-const HINTS: &str = " up/down select  enter toggle";
+const HINTS: &str = " up/down select  enter toggle  g style";
 
 /// Labels for the nine entries, in menu order.
 const LABELS: [&str; MENU_ENTRIES] = [
@@ -34,6 +34,7 @@ const LABELS: [&str; MENU_ENTRIES] = [
     "Graph: GPU",
     "Graph: CPU",
     "Graph: RAM",
+    "Graph style",
 ];
 
 /// Marker for an entry: filled when shown in this mode, half when shown in
@@ -130,16 +131,20 @@ fn draw(
         }
 
         let mut row: SmallStr<40> = SmallStr::new();
-        let _ = write!(
-            row,
-            " {marker} {index}  {label}",
-            marker = marker(panels, index),
-            label = label,
-        );
+        if index == GRAPH_STYLE_MENU {
+            let _ = write!(row, " ● {index}  Graph style: {graph_style}");
+        } else {
+            let _ = write!(
+                row,
+                " {marker} {index}  {label}",
+                marker = marker(panels, index),
+                label = label,
+            );
+        }
         let style = if index == selected {
             selected_style
         } else {
-            Style::default().fg(faded(theme.dim))
+            Style::default().fg(faded(theme.muted))
         };
         buf.set_stringn(inner.x, y, row.as_str(), inner.width as usize, style);
     }
@@ -154,12 +159,12 @@ fn draw(
         inner.bottom() - 2,
         HINTS,
         inner.width as usize,
-        Style::default().fg(faded(theme.dim)),
+        Style::default().fg(faded(theme.muted)),
     );
     let mut status: SmallStr<40> = SmallStr::new();
     let _ = write!(
         status,
-        " -/+ interval   {}ms · {} · {}",
+        " -/+ {}ms · {} · g:{}",
         interval.as_millis(),
         theme.name,
         graph_style
@@ -260,9 +265,12 @@ mod tests {
         assert!(text.contains("MENU"));
         assert!(text.contains("Process"));
         assert!(text.contains("Graph: RAM"));
+        assert!(text.contains("Graph style: braille"));
+        assert!(text.contains("g style"));
         assert!(text.contains("up/down select"));
         assert!(text.contains("500ms"));
         assert!(text.contains("Nord"));
+        assert!(text.contains("g:braille"));
     }
 
     #[test]

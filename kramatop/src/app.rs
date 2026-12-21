@@ -305,7 +305,17 @@ impl App {
     }
 
     fn set_manual_rect(&mut self, panel: Panel, rect: Rect) {
-        self.manual_rects[panel.index()] = rect;
+        let old = self.manual_rects[panel.index()];
+        let area = self.body();
+        let mut rects = self.manual_rects;
+        rects[panel.index()] = rect;
+        // Neighbours absorb the freed (or taken) space so manual resizing
+        // never leaves a gap between adjacent panels.
+        pack_rects(&mut rects, panel, old, rect, area, &self.panels);
+        if !valid_rects(&rects, area, &self.panels) {
+            return;
+        }
+        self.manual_rects = rects;
         let target = self.manual_targets();
         self.from = target;
         self.to = target;
@@ -340,18 +350,7 @@ impl App {
     }
 
     fn manual_valid(&self, area: Rect) -> bool {
-        let mut placed: Vec<Rect> = Vec::new();
-        for panel in Panel::ALL {
-            if !self.panels.is_shown(panel) {
-                continue;
-            }
-            let rect = self.manual_rects[panel.index()];
-            if !layout::fits(rect, area, &placed) {
-                return false;
-            }
-            placed.push(rect);
-        }
-        true
+        valid_rects(&self.manual_rects, area, &self.panels)
     }
 
     /// Picks a spot for a newly shown panel in manual mode.
@@ -438,7 +437,7 @@ impl App {
             }
 
             // Menu entries: `0` process, `1..=4` modules, `5..=8` graphs.
-            KeyCode::Char(digit @ '0'..='8') => {
+            KeyCode::Char(digit @ '0'..='9') => {
                 self.apply_menu(digit as usize - '0' as usize);
             }
 
@@ -490,8 +489,12 @@ impl App {
         }
     }
 
-    /// Toggles the panel behind menu entry `index`.
+    /// Toggles the panel behind menu entry `index`, or cycles graph style.
     fn apply_menu(&mut self, index: usize) {
+        if index == layout::GRAPH_STYLE_MENU {
+            self.config.graph_style = self.config.graph_style.next();
+            return;
+        }
         let Some((panel, mode)) = Panel::from_menu(index) else {
             return;
         };
@@ -601,7 +604,7 @@ impl App {
             self.to[panel.index()]
         };
         let area = self.body();
-        let others: Vec<Rect> = if self.manual {
+        let mut others: Vec<Rect> = if self.manual {
             self.other_rects(panel)
         } else {
             Panel::ALL
@@ -612,6 +615,29 @@ impl App {
                 .filter(|rect| rect.width > 0 && rect.height > 0)
                 .collect()
         };
+        // Growth or movement into a neighbour is allowed: set_manual_rect
+        // shifts that neighbour afterwards instead of leaving a gap.
+        others.retain(|other| {
+            let blocked = match dir {
+                Dir::Right => {
+                    other.x >= current.right()
+                        && spans_overlap(other.y, other.bottom(), current.y, current.bottom())
+                }
+                Dir::Left => {
+                    other.right() <= current.x
+                        && spans_overlap(other.y, other.bottom(), current.y, current.bottom())
+                }
+                Dir::Down => {
+                    other.y >= current.bottom()
+                        && spans_overlap(other.x, other.right(), current.x, current.right())
+                }
+                Dir::Up => {
+                    other.bottom() <= current.y
+                        && spans_overlap(other.x, other.right(), current.x, current.right())
+                }
+            };
+            !blocked
+        });
         let next = if resize {
             layout::resize(current, dir, area, &others)
         } else {
@@ -719,7 +745,45 @@ impl App {
         }
         let current = self.manual_rects[drag.panel.index()];
         let area = self.body();
-        let others = self.other_rects(drag.panel);
+        let dx = i32::from(x) - i32::from(drag.start_mouse.0);
+        let dy = i32::from(y) - i32::from(drag.start_mouse.1);
+        let start = drag.start_rect;
+        let others: Vec<Rect> = self
+            .other_rects(drag.panel)
+            .into_iter()
+            .filter(|other| {
+                let grow_right = drag.edges.right
+                    && dx > 0
+                    && other.x >= start.right()
+                    && spans_overlap(other.y, other.bottom(), start.y, start.bottom());
+                let grow_left = drag.edges.left
+                    && dx < 0
+                    && other.right() <= start.x
+                    && spans_overlap(other.y, other.bottom(), start.y, start.bottom());
+                let grow_bottom = drag.edges.bottom
+                    && dy > 0
+                    && other.y >= start.bottom()
+                    && spans_overlap(other.x, other.right(), start.x, start.right());
+                let grow_top = drag.edges.top
+                    && dy < 0
+                    && other.bottom() <= start.y
+                    && spans_overlap(other.x, other.right(), start.x, start.right());
+                let move_side = drag.edges.is_empty()
+                    && ((dx > 0
+                        && other.x >= start.right()
+                        && spans_overlap(other.y, other.bottom(), start.y, start.bottom()))
+                        || (dx < 0
+                            && other.right() <= start.x
+                            && spans_overlap(other.y, other.bottom(), start.y, start.bottom()))
+                        || (dy > 0
+                            && other.y >= start.bottom()
+                            && spans_overlap(other.x, other.right(), start.x, start.right()))
+                        || (dy < 0
+                            && other.bottom() <= start.y
+                            && spans_overlap(other.x, other.right(), start.x, start.right())));
+                !(grow_right || grow_left || grow_bottom || grow_top || move_side)
+            })
+            .collect();
         let next = layout::drag_rect(
             drag.start_rect,
             drag.start_mouse,
@@ -996,6 +1060,107 @@ impl App {
     }
 }
 
+/// Whether two half-open spans share any cell.
+fn spans_overlap(a0: u16, a1: u16, b0: u16, b1: u16) -> bool {
+    a0 < b1 && b0 < a1
+}
+
+/// Moves a rect by a signed offset, clamped to valid `u16` coordinates.
+fn shift_rect(rect: Rect, dx: i32, dy: i32) -> Rect {
+    let clamp = |value: i32| value.clamp(0, i32::from(u16::MAX)) as u16;
+    Rect {
+        x: clamp(i32::from(rect.x) + dx),
+        y: clamp(i32::from(rect.y) + dy),
+        ..rect
+    }
+}
+
+/// All visible rects are inside `area` and none overlap.
+fn valid_rects(rects: &[Rect; PANEL_COUNT], area: Rect, panels: &PanelSet) -> bool {
+    let mut placed: Vec<Rect> = Vec::new();
+    for panel in Panel::ALL {
+        if !panels.is_shown(panel) {
+            continue;
+        }
+        let rect = rects[panel.index()];
+        if !layout::fits(rect, area, &placed) {
+            return false;
+        }
+        placed.push(rect);
+    }
+    true
+}
+
+/// Shifts panels adjacent to `changed` into the space it freed or took, so
+/// manual layouts stay gap-free. Panel order decides ties on cascades.
+fn pack_rects(
+    rects: &mut [Rect; PANEL_COUNT],
+    changed: Panel,
+    old: Rect,
+    new: Rect,
+    area: Rect,
+    panels: &PanelSet,
+) {
+    let right_dx = i32::from(new.right()) - i32::from(old.right());
+    let left_dx = i32::from(new.x) - i32::from(old.x);
+    let bottom_dy = i32::from(new.bottom()) - i32::from(old.bottom());
+    let top_dy = i32::from(new.y) - i32::from(old.y);
+    let moved = new.width == old.width && new.height == old.height && (left_dx != 0 || top_dy != 0);
+
+    for other in Panel::ALL {
+        if other == changed || !panels.is_shown(other) {
+            continue;
+        }
+        let rect = rects[other.index()];
+        let y_overlap = spans_overlap(rect.y, rect.bottom(), old.y, old.bottom());
+        let x_overlap = spans_overlap(rect.x, rect.right(), old.x, old.right());
+        let mut dx = 0;
+        let mut dy = 0;
+
+        if moved {
+            // Everything sharing the moved panel's row or column slides the
+            // same way: panels ahead make room, panels behind fill the gap.
+            if left_dx != 0 && y_overlap {
+                dx = left_dx;
+            }
+            if top_dy != 0 && x_overlap {
+                dy = top_dy;
+            }
+        } else {
+            // A resize moves only the neighbours beyond the changed edge.
+            if y_overlap {
+                if right_dx != 0 && rect.x >= old.right() {
+                    dx = right_dx;
+                } else if left_dx != 0 && rect.right() <= old.x {
+                    dx = left_dx;
+                }
+            }
+            if x_overlap {
+                if bottom_dy != 0 && rect.y >= old.bottom() {
+                    dy = bottom_dy;
+                } else if top_dy != 0 && rect.bottom() <= old.y {
+                    dy = top_dy;
+                }
+            }
+        }
+        if dx == 0 && dy == 0 {
+            continue;
+        }
+
+        let candidate = shift_rect(rect, dx, dy);
+        let others: Vec<Rect> = Panel::ALL
+            .iter()
+            .copied()
+            .filter(|panel| *panel != other && panels.is_shown(*panel))
+            .map(|panel| rects[panel.index()])
+            .filter(|rect| rect.width > 0 && rect.height > 0)
+            .collect();
+        if layout::fits(candidate, area, &others) {
+            rects[other.index()] = candidate;
+        }
+    }
+}
+
 /// Inner content area returned by `ui::frame::render` for `rect`.
 fn panel_inner(rect: Rect) -> Rect {
     if rect.width < 3 || rect.height < 3 {
@@ -1250,17 +1415,35 @@ mod tests {
         assert_eq!(app.menu_index(), 1);
         app.handle_key(KeyCode::Up);
         assert_eq!(app.menu_index(), 0);
-        // Wraps around.
+        // Wraps around to the graph-style entry.
         app.handle_key(KeyCode::Up);
         assert_eq!(app.menu_index(), layout::MENU_ENTRIES - 1);
-
-        // Enter toggles the selected entry (8 = RAM graph).
+        let style = app.graph_style();
         app.handle_key(KeyCode::Enter);
-        assert_eq!(app.panel_mode(Panel::Ram), Some(Mode::Graph));
+        assert_ne!(
+            app.graph_style(),
+            style,
+            "style entry should cycle on Enter"
+        );
+
+        // A panel entry still toggles with Enter.
+        app.handle_key(KeyCode::Down);
+        assert_eq!(app.menu_index(), 0);
+        app.handle_key(KeyCode::Enter);
+        assert!(!app.panels().is_shown(Panel::Process));
 
         // Esc closes the menu.
         app.handle_key(KeyCode::Esc);
         assert!(!app.menu_open());
+    }
+
+    #[test]
+    fn nine_cycles_graph_style_from_anywhere() {
+        let (mut app, _) = make_app();
+        let style = app.graph_style();
+        app.handle_key(KeyCode::Char('9'));
+        assert_ne!(app.graph_style(), style);
+        assert_eq!(app.graph_style(), style.next());
     }
 
     #[test]
@@ -1436,6 +1619,48 @@ mod tests {
             app.handle_key_event(key(KeyCode::Up, KeyModifiers::SHIFT));
         }
         assert_eq!(app.panel_rect(Panel::Cpu).height, layout::MIN_HEIGHT);
+    }
+
+    #[test]
+    fn manual_resizes_close_gaps_between_neighbours() {
+        let (mut app, _) = make_app();
+        app.handle_key_event(key(KeyCode::Up, KeyModifiers::ALT));
+        let cpu = app.panel_rect(Panel::Cpu);
+        let ram = app.panel_rect(Panel::Ram);
+        assert_eq!(ram.x, cpu.right(), "tiled panels should touch");
+
+        // Shrinking the CPU's right edge pulls RAM left into the freed strip.
+        app.handle_key_event(key(KeyCode::Left, KeyModifiers::SHIFT));
+        let shrunk = app.panel_rect(Panel::Cpu);
+        let moved = app.panel_rect(Panel::Ram);
+        assert_eq!(shrunk.width, cpu.width - 1);
+        assert_eq!(moved.x, shrunk.right(), "shrink must not leave a gap");
+        assert_eq!(moved.width, ram.width);
+
+        // Growing it pushes RAM back, still without a gap.
+        app.handle_key_event(key(KeyCode::Right, KeyModifiers::SHIFT));
+        assert_eq!(app.panel_rect(Panel::Cpu), cpu);
+        assert_eq!(app.panel_rect(Panel::Ram), ram);
+    }
+
+    #[test]
+    fn manual_moves_keep_panels_touching() {
+        let (mut app, _) = make_app();
+        app.handle_key_event(key(KeyCode::Up, KeyModifiers::ALT));
+        app.handle_key_event(key(KeyCode::Left, KeyModifiers::SHIFT));
+        let cpu = app.panel_rect(Panel::Cpu);
+        let ram = app.panel_rect(Panel::Ram);
+        assert_eq!(ram.x, cpu.right());
+
+        // Moving right shifts the neighbour in the same direction, so the
+        // old strip is not left empty.
+        app.handle_key_event(key(KeyCode::Right, KeyModifiers::ALT | KeyModifiers::SHIFT));
+        assert_eq!(app.panel_rect(Panel::Cpu).x, cpu.x + 1);
+        assert_eq!(app.panel_rect(Panel::Ram).x, ram.x + 1);
+        assert_eq!(
+            app.panel_rect(Panel::Ram).x,
+            app.panel_rect(Panel::Cpu).right()
+        );
     }
 
     #[test]

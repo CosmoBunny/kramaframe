@@ -101,7 +101,7 @@ fn draw_entry(buf: &mut Buffer, area: Rect, label: &str, value: f32, color: Colo
         y,
         area.right(),
         label,
-        Style::default().fg(theme.dim),
+        Style::default().fg(theme.muted),
     );
 
     // The label sits on the first row; the bar fills what is left of it and

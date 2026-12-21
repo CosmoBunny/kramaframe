@@ -78,7 +78,7 @@ fn draw(
     }
 
     let right = inner.right();
-    let dim = Style::default().fg(theme.dim);
+    let dim = Style::default().fg(theme.muted);
     let secondary = Style::default().fg(theme.secondary);
     let accent = Style::default().fg(theme.accent);
 
