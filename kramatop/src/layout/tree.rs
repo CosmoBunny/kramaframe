@@ -228,7 +228,9 @@ impl Tiling {
             .unwrap_or_else(|| self.panels()[0]);
         let path = self.path_to(target).unwrap_or_default();
         let rect = rects[target.index()];
-        let split = if narrow || rect.height > rect.width * 2 {
+        // A new container follows the major axis of the space it replaces:
+        // tall spaces stack (vertical split), wide ones sit side by side.
+        let split = if narrow || rect.height > rect.width {
             Split::Rows
         } else {
             Split::Columns
@@ -851,6 +853,39 @@ mod tests {
         tree = tree.reconcile(&panels, false, area);
         assert_eq!(tree.panels().len(), 3);
         assert!(!tree.contains(Panel::Gpu));
+    }
+
+    #[test]
+    fn new_containers_follow_the_major_axis() {
+        let mut tall = PanelSet::empty();
+        tall.set(Panel::Process, Mode::Detail);
+        let area = Rect::new(0, 0, 30, 40);
+        let tree = Tiling::Empty.reconcile(&tall, false, area);
+        tall.set(Panel::Net, Mode::Detail);
+        let tree = tree.reconcile(&tall, false, area);
+        let rects = tree.rects(area);
+        let net = rects[Panel::Net.index()];
+        let process = rects[Panel::Process.index()];
+        assert_eq!(net.x, process.x, "tall space should stack");
+        assert!(
+            net.y == process.bottom() || process.y == net.bottom(),
+            "stacked panels should touch vertically"
+        );
+
+        let mut wide = PanelSet::empty();
+        wide.set(Panel::Process, Mode::Detail);
+        let area = Rect::new(0, 0, 120, 20);
+        let tree = Tiling::Empty.reconcile(&wide, false, area);
+        wide.set(Panel::Net, Mode::Detail);
+        let tree = tree.reconcile(&wide, false, area);
+        let rects = tree.rects(area);
+        let net = rects[Panel::Net.index()];
+        let process = rects[Panel::Process.index()];
+        assert_eq!(net.y, process.y, "wide space should sit side by side");
+        assert!(
+            net.x == process.right() || process.x == net.right(),
+            "side-by-side panels should touch horizontally"
+        );
     }
 
     #[test]

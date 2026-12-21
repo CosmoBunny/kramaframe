@@ -24,7 +24,7 @@ cargo build --release -p kramatop
 | `--interval MS` | Sampling/refresh interval in milliseconds. |
 | `--no-animation` | Disable panel animations (static rendering). |
 | `--theme N` | Select a color theme by index. |
-| `--fps N` | Maximum redraws per second (default 60; lower uses less CPU). |
+| `--fps N` | Maximum redraws per second (default 30; lower uses less CPU, 60 is available). |
 | `--config PATH` | Config/session file (default `$XDG_CONFIG_HOME/kramatop/config.toml`). |
 | `--no-session` | Do not load or save the session layout. |
 | `--reset-layout` | Ignore the saved session and start from the default tiling. |
