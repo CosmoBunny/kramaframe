@@ -1,0 +1,93 @@
+name: kramatop Release
+
+on:
+  push:
+    tags: ["kramatop-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            name: x86_64_linux
+            archive: tar.gz
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            name: aarch64_linux
+            archive: tar.gz
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            name: x86_64_macos
+            archive: tar.gz
+          # arm64 macOS runners are not available on this repo, so the arm64
+          # build is cross-compiled from the Intel macOS runner.
+          - os: macos-15-intel
+            target: aarch64-apple-darwin
+            name: aarch64_macos
+            archive: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            name: x86_64_windows
+            archive: zip
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust target
+        run: rustup target add ${{ matrix.target }}
+
+      - name: Test
+        run: cargo test -p kramatop
+
+      - name: Build
+        run: cargo build --profile dist -p kramatop --target ${{ matrix.target }}
+
+      - name: Package (unix)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          mkdir -p out
+          tar -czf "out/kramatop_${{ matrix.name }}.tar.gz" \
+            -C "target/${{ matrix.target }}/dist" kramatop
+
+      - name: Package (windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          Compress-Archive -Path "target/${{ matrix.target }}/dist/kramatop.exe" `
+            -DestinationPath "out/kramatop_${{ matrix.name }}.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kramatop-${{ matrix.name }}
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    name: create release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true

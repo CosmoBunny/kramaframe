@@ -1,0 +1,165 @@
+//! kramatop - a lightweight terminal system monitor.
+
+mod animator;
+mod app;
+mod config;
+mod fmt;
+mod history;
+mod layout;
+mod metrics;
+mod theme;
+mod ui;
+
+use std::time::{Duration, Instant};
+
+use clap::Parser;
+use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
+use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use ratatui::crossterm::execute;
+use ratatui::crossterm::terminal::{
+    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+};
+use ratatui::layout::Rect;
+
+use crate::app::App;
+use crate::config::Config;
+use crate::metrics::default_backend;
+
+/// A lightweight terminal system monitor.
+#[derive(Parser, Debug)]
+#[command(version, about)]
+struct Cli {
+    /// Sampling interval in milliseconds.
+    #[arg(long, value_name = "MS")]
+    interval: Option<u64>,
+    /// Disable fade/resize animations.
+    #[arg(long)]
+    no_animation: bool,
+    /// Palette index (see --help).
+    #[arg(long, value_name = "N")]
+    theme: Option<usize>,
+}
+
+impl Cli {
+    fn into_config(self) -> Config {
+        let mut config = Config::default();
+        if let Some(interval) = self.interval {
+            config.interval = Duration::from_millis(interval.max(50));
+        }
+        config.animations = !self.no_animation;
+        if let Some(theme) = self.theme {
+            config.theme_index = theme;
+        }
+        config
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let config = Cli::parse().into_config();
+    let app = App::new(default_backend(), config);
+
+    enable_raw_mode()?;
+    let mut stdout = std::io::stdout();
+    execute!(stdout, EnterAlternateScreen)?;
+    let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
+
+    let result = run(&mut terminal, app);
+
+    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+    disable_raw_mode()?;
+    ratatui::restore();
+
+    result
+}
+
+/// Frame/tick period of the event loop.
+const TICK_RATE: Duration = Duration::from_millis(16);
+
+fn run(
+    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
+    mut app: App,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tick_rate = TICK_RATE;
+    let size = terminal.size()?;
+    app.resize(Rect::new(0, 0, size.width, size.height));
+    let mut last = Instant::now();
+    let mut last_signature = None;
+
+    while !app.quit() {
+        // Only redraw when something visible changed; idle frames are free.
+        let signature = app.frame_signature();
+        if last_signature != Some(signature) {
+            terminal.draw(|f| ui::render(f, &app))?;
+            last_signature = Some(signature);
+        }
+
+        // Wait for input for whatever remains of the tick, then drain the
+        // queue so bursts of events are handled in one pass.
+        let timeout = tick_timeout(tick_rate, last.elapsed());
+        let mut redraw = false;
+        if event::poll(timeout)? {
+            redraw |= handle_event(&mut app, event::read()?);
+            while event::poll(Duration::ZERO)? {
+                redraw |= handle_event(&mut app, event::read()?);
+            }
+        }
+        if redraw {
+            // Input or resize: force the next frame to be drawn.
+            last_signature = None;
+        }
+
+        if last.elapsed() >= tick_rate {
+            let dt = last.elapsed();
+            app.tick(dt);
+            last = Instant::now();
+        }
+    }
+
+    Ok(())
+}
+
+/// Time left before the next tick, saturating at zero when it is overdue.
+fn tick_timeout(tick_rate: Duration, elapsed: Duration) -> Duration {
+    tick_rate.checked_sub(elapsed).unwrap_or(Duration::ZERO)
+}
+
+/// Applies one terminal event and reports whether it may change the screen.
+fn handle_event(app: &mut App, event: Event) -> bool {
+    match event {
+        Event::Key(key) => {
+            if key.kind == KeyEventKind::Press {
+                app.handle_key_event(key);
+                true
+            } else {
+                false
+            }
+        }
+        Event::Resize(width, height) => {
+            app.resize(Rect::new(0, 0, width, height));
+            true
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tick_timeout_is_remaining_time() {
+        assert_eq!(
+            tick_timeout(Duration::from_millis(16), Duration::from_millis(4)),
+            Duration::from_millis(12)
+        );
+    }
+
+    #[test]
+    fn tick_timeout_saturates_when_overdue() {
+        assert_eq!(
+            tick_timeout(Duration::from_millis(16), Duration::from_millis(40)),
+            Duration::ZERO
+        );
+    }
+}
