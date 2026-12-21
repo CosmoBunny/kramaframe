@@ -60,7 +60,9 @@ Panels are arranged by a dynamic tiling tree: every split holds a ratio, so
 the visible panels always fill the terminal exactly, with no gaps or
 overlaps, at any size. The default is modules above and the process table
 below (4 modules form a 2x2 grid, narrow terminals stack vertically), but
-`Shift`+arrows, mouse border drags and swaps reshape it freely. The focused
+`Shift`+arrows, mouse border drags and swaps reshape it freely. A newly
+shown panel splits the focused container, stacking it when that container is
+taller than it is wide and placing it side by side otherwise. The focused
 panel's title marker animates through `▁▂▃▄▅▆▇█` and drains back down when
 focus moves elsewhere; its border uses the accent color.
 Each panel box carries its title, an `[X]` close button top-right and a

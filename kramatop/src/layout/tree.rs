@@ -174,10 +174,23 @@ impl Tiling {
     /// Adds/removes leaves until the tree matches `set`, preserving the split
     /// ratios that are still relevant.
     pub fn reconcile(&self, set: &PanelSet, narrow: bool, area: Rect) -> Self {
+        self.reconcile_focused(set, narrow, area, None)
+    }
+
+    /// Like [`Tiling::reconcile`], but a newly shown panel splits the focused
+    /// container when it is visible. That keeps the arrangement anchored to
+    /// the box the user is looking at instead of the largest one.
+    pub fn reconcile_focused(
+        &self,
+        set: &PanelSet,
+        narrow: bool,
+        area: Rect,
+        focus: Option<Panel>,
+    ) -> Self {
         let mut tree = self.pruned(set);
         for panel in Panel::ALL {
             if set.is_shown(panel) && !tree.contains(panel) {
-                tree = tree.insert(panel, area, narrow);
+                tree = tree.insert(panel, area, narrow, focus);
             }
         }
         if tree.is_empty() && Panel::ALL.iter().any(|panel| set.is_shown(*panel)) {
@@ -212,18 +225,23 @@ impl Tiling {
         }
     }
 
-    fn insert(&self, panel: Panel, area: Rect, narrow: bool) -> Self {
+    fn insert(&self, panel: Panel, area: Rect, narrow: bool, focus: Option<Panel>) -> Self {
         if self.is_empty() {
             return Self::Leaf(panel);
         }
         let rects = self.rects(area);
-        let target = self
-            .panels()
-            .into_iter()
-            .filter(|current| panel == Panel::Process || *current != Panel::Process)
-            .max_by_key(|current| {
-                let rect = rects[current.index()];
-                (rect.width as u32) * (rect.height as u32)
+        // The focused container is where the user expects the new box, so it
+        // wins over the largest one. Fall back to the largest leaf.
+        let target = focus
+            .filter(|panel| self.contains(*panel))
+            .or_else(|| {
+                self.panels()
+                    .into_iter()
+                    .filter(|current| panel == Panel::Process || *current != Panel::Process)
+                    .max_by_key(|current| {
+                        let rect = rects[current.index()];
+                        (rect.width as u32) * (rect.height as u32)
+                    })
             })
             .unwrap_or_else(|| self.panels()[0]);
         let path = self.path_to(target).unwrap_or_default();
@@ -853,6 +871,34 @@ mod tests {
         tree = tree.reconcile(&panels, false, area);
         assert_eq!(tree.panels().len(), 3);
         assert!(!tree.contains(Panel::Gpu));
+    }
+
+    #[test]
+    fn new_containers_split_the_focused_panel() {
+        let area = Rect::new(0, 0, 60, 40);
+        let mut set = PanelSet::empty();
+        set.set(Panel::Process, Mode::Detail);
+        let tree = Tiling::Empty.reconcile_focused(&set, false, area, Some(Panel::Process));
+        set.set(Panel::Net, Mode::Detail);
+        let tree = tree.reconcile_focused(&set, false, area, Some(Panel::Process));
+        // Process and Net are now tall columns side by side.
+        let rects = tree.rects(area);
+        let process = rects[Panel::Process.index()];
+        let net = rects[Panel::Net.index()];
+        assert_eq!(process.height, area.height);
+        assert_eq!(net.height, area.height);
+        assert_eq!(net.x, process.right());
+
+        // Focusing the tall Net column makes the next box stack under it,
+        // even though the Process column is just as large.
+        set.set(Panel::Cpu, Mode::Detail);
+        let tree = tree.reconcile_focused(&set, false, area, Some(Panel::Net));
+        let rects = tree.rects(area);
+        let net = rects[Panel::Net.index()];
+        let cpu = rects[Panel::Cpu.index()];
+        assert_eq!(cpu.x, net.x);
+        assert!(cpu.y == net.bottom() || net.y == cpu.bottom());
+        assert_eq!(rects[Panel::Process.index()], process);
     }
 
     #[test]
