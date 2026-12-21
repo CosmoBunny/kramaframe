@@ -1,121 +1,175 @@
-//! kramaframe-driven UI animations: layout tweens, panel fades and overlays.
+//! Formula-driven UI animations: layout tweens, panel fades and overlays.
 //!
-//! The animator uses the heap-backed `KramaFrame` so it can live inside `App`
-//! without a lifetime parameter. Per-frame reads are allocation-free.
+//! Each animated value is a small timeline: a progress in `0..=1`, a target
+//! and a duration. Ticking adds `dt / duration` (or subtracts it when closing)
+//! and the displayed value is an easing formula of the progress. That is a few
+//! floating-point operations per value per frame, with no heap state, so the
+//! cost stays flat no matter how many timelines are at rest.
 
 use std::time::Duration;
 
-use kramaframe::keylist::TRES16Bits;
-use kramaframe::{BTclasslist, BTframelist, KramaFrame, btkramaframe};
-
 use crate::layout::Panel;
 
-type AnimFrame = KramaFrame<BTclasslist, BTframelist<TRES16Bits, i16>>;
+/// Number of panels that can fade or hold a focus bar.
+const PANELS: usize = crate::layout::PANEL_COUNT;
+/// Duration of the overlay and panel transitions.
+const QUICK: f32 = 0.18;
+/// Duration of the layout tween.
+const LAYOUT: f32 = 0.22;
+
+/// Which easing curve a timeline displays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Easing {
+    /// Fast start, gentle finish.
+    Out,
+    /// Gentle at both ends.
+    InOut,
+}
+
+/// One animated scalar.
+#[derive(Clone, Copy, Debug)]
+struct Timeline {
+    /// Eased input, `0..=1`.
+    progress: f32,
+    /// Where `progress` is heading: `0` closed, `1` open.
+    target: f32,
+    /// Seconds a full `0 -> 1` traversal takes.
+    duration: f32,
+    easing: Easing,
+}
+
+impl Timeline {
+    fn new(duration: f32, easing: Easing) -> Self {
+        Self {
+            progress: 0.0,
+            target: 0.0,
+            duration: duration.max(0.001),
+            easing,
+        }
+    }
+
+    /// Starts or reverses the animation toward `open`.
+    fn set(&mut self, open: bool) {
+        self.target = if open { 1.0 } else { 0.0 };
+    }
+
+    /// Jumps back to the start and plays toward fully open.
+    fn restart(&mut self) {
+        self.progress = 0.0;
+        self.target = 1.0;
+    }
+
+    /// Advances by `dt` seconds, never past the target.
+    fn tick(&mut self, dt: f32) {
+        if self.progress == self.target {
+            return;
+        }
+        let step = dt / self.duration;
+        if self.progress < self.target {
+            self.progress = (self.progress + step).min(self.target);
+        } else {
+            self.progress = (self.progress - step).max(self.target);
+        }
+    }
+
+    fn is_running(&self) -> bool {
+        self.progress != self.target
+    }
+
+    /// Eased display value of the current progress.
+    fn value(&self) -> f32 {
+        let p = self.progress.clamp(0.0, 1.0);
+        match self.easing {
+            // 1 - (1 - p)^3
+            Easing::Out => {
+                let rest = 1.0 - p;
+                1.0 - rest * rest * rest
+            }
+            Easing::InOut => {
+                if p < 0.5 {
+                    4.0 * p * p * p
+                } else {
+                    let rest = -2.0 * p + 2.0;
+                    1.0 - rest * rest * rest / 2.0
+                }
+            }
+        }
+    }
+}
 
 /// Owns the animation timelines and advances them each frame.
 pub struct Animator {
-    krama: AnimFrame,
+    help: Timeline,
+    menu: Timeline,
+    layout: Timeline,
+    bars: Timeline,
+    panel: [Timeline; PANELS],
+    focus: [Timeline; PANELS],
 }
 
 impl Animator {
     pub fn new() -> Self {
         Self {
-            krama: btkramaframe!(<TRES16Bits, i16>
-                "help" EaseOut [0] 0.18 s;
-                "menu" EaseOut [0] 0.16 s;
-                "layout" EaseInOut [0] 0.22 s;
-                "bars" EaseOut [0] 1.0 s;
-                "panel" EaseOut [0, 1, 2, 3, 4] 0.18 s;
-                "focus" EaseOut [0, 1, 2, 3, 4] 0.18 s;
-            ),
+            help: Timeline::new(QUICK, Easing::Out),
+            menu: Timeline::new(QUICK, Easing::Out),
+            layout: Timeline::new(LAYOUT, Easing::InOut),
+            bars: Timeline::new(1.0, Easing::Out),
+            panel: std::array::from_fn(|_| Timeline::new(QUICK, Easing::Out)),
+            focus: std::array::from_fn(|_| Timeline::new(QUICK, Easing::Out)),
         }
     }
 
     /// Advances every running animation by `dt`.
     pub fn tick(&mut self, dt: Duration) {
-        // Idle frames stay free: only touch the timelines when something runs.
-        if !self.krama.is_any_animation_inprogress() {
+        // Idle frames stay free: nothing below runs when everything is at rest.
+        if !self.is_running() {
             return;
         }
-
-        let millis = if dt.is_zero() {
-            0
-        } else {
-            // At least 1 ms for any positive delta, saturating at the u16 range.
-            dt.as_millis().clamp(1, u16::MAX as u128) as u16
-        };
-
-        self.krama.update_progress(TRES16Bits::from_millis(millis));
-    }
-
-    /// Eased progress of one timeline, in `0..=1`.
-    fn value(&self, class: &'static str, id: u32) -> f32 {
-        self.krama
-            .get_value_byrange_inclusive(class, id, 0.0f32..=1.0)
-            .clamp(0.0, 1.0)
-    }
-
-    /// Drives one timeline toward `target` (1 when open): starts it, turns a
-    /// mid-flight animation around, or lets it continue.
-    fn animate_to(&mut self, class: &'static str, id: u32, open: bool) {
-        let reversed = self.krama.is_reversed(class, id);
-        let animating = self.krama.is_animating(class, id);
-        let progress = self.krama.get_progress_f32(class, id);
-        let at_end = progress >= 1.0;
-        // A timeline restarted this frame sits on the `MIN` start signal: its
-        // value is 0 but it is animating, and reversing `MIN` would overflow.
-        let at_start_signal = progress == 0.0 && animating && !reversed;
-
-        if open {
-            if reversed {
-                // Closing: turn around and continue opening from here.
-                self.krama.reverse_animate(class, id);
-            } else if !animating {
-                // At rest (hidden or fully open): (re)play the opening.
-                self.krama.restart_progress(class, id);
-            }
-            // Already opening: let it continue.
-        } else if !reversed {
-            if at_end || at_start_signal {
-                // Fully open, or opened this very frame: close from the end.
-                self.krama.reverse_start(class, id);
-            } else if animating {
-                // Opening: turn around mid-flight instead of snapping.
-                self.krama.reverse_animate(class, id);
-            }
+        let dt = dt.as_secs_f32();
+        if dt <= 0.0 {
+            return;
         }
-        // Already closing: let it continue.
+        self.help.tick(dt);
+        self.menu.tick(dt);
+        self.layout.tick(dt);
+        self.bars.tick(dt);
+        for timeline in &mut self.panel {
+            timeline.tick(dt);
+        }
+        for timeline in &mut self.focus {
+            timeline.tick(dt);
+        }
     }
 
     /// Starts (or reverses) the help panel animation toward `open`.
     pub fn toggle_help(&mut self, open: bool) {
-        self.animate_to("help", 0, open);
+        self.help.set(open);
     }
 
     /// Help panel progress: 0 = hidden, 1 = fully open.
     pub fn help(&self) -> f32 {
-        self.value("help", 0)
+        self.help.value()
     }
 
     /// Starts (or reverses) the menu overlay animation toward `open`.
     pub fn toggle_menu(&mut self, open: bool) {
-        self.animate_to("menu", 0, open);
+        self.menu.set(open);
     }
 
     /// Menu overlay progress: 0 = hidden, 1 = fully open.
     pub fn menu(&self) -> f32 {
-        self.value("menu", 0)
+        self.menu.value()
     }
 
     /// Restarts the layout tween; callers capture the current rects as the new
     /// start so retargeting mid-flight never snaps.
     pub fn retarget_layout(&mut self) {
-        self.krama.restart_progress("layout", 0);
+        self.layout.restart();
     }
 
     /// Eased layout tween progress: 0 = captured start, 1 = target.
     pub fn layout(&self) -> f32 {
-        self.value("layout", 0)
+        self.layout.value()
     }
 
     /// Sets the bar transition duration to `interval` and plays it from the
@@ -123,45 +177,48 @@ impl Animator {
     /// gliding continuously between samples.
     pub fn restart_bars(&mut self, interval: Duration) {
         self.retime_bars(interval);
-        self.krama.restart_progress("bars", 0);
+        self.bars.restart();
     }
 
     /// Retunes the bar transition to a new refresh interval. A transition
     /// already in flight keeps its progress and finishes over the new time.
     pub fn retime_bars(&mut self, interval: Duration) {
-        let millis = interval.as_millis().clamp(1, u16::MAX as u128) as u16;
-        self.krama
-            .set_timing("bars", 0, TRES16Bits::from_millis(millis));
+        self.bars.duration = interval.as_secs_f32().max(0.001);
     }
 
     /// Bar transition progress: 0 = previous values, 1 = latest sample.
     pub fn bars(&self) -> f32 {
-        self.value("bars", 0)
+        self.bars.value()
     }
 
     /// Starts (or reverses) a panel's content fade toward `open`.
     pub fn toggle_panel(&mut self, panel: Panel, open: bool) {
-        self.animate_to("panel", panel.index() as u32, open);
+        self.panel[panel.index()].set(open);
     }
 
     /// Panel fade: 0 = invisible, 1 = fully painted.
     pub fn panel(&self, panel: Panel) -> f32 {
-        self.value("panel", panel.index() as u32)
+        self.panel[panel.index()].value()
     }
 
     /// Starts or reverses a panel's title focus bar.
     pub fn toggle_focus(&mut self, panel: Panel, focused: bool) {
-        self.animate_to("focus", panel.index() as u32, focused);
+        self.focus[panel.index()].set(focused);
     }
 
     /// Focus bar progress: 0 = unfocused, 1 = fully focused.
     pub fn focus(&self, panel: Panel) -> f32 {
-        self.value("focus", panel.index() as u32)
+        self.focus[panel.index()].value()
     }
 
     /// Whether any animation is still running.
     pub fn is_running(&self) -> bool {
-        self.krama.is_any_animation_inprogress()
+        self.help.is_running()
+            || self.menu.is_running()
+            || self.layout.is_running()
+            || self.bars.is_running()
+            || self.panel.iter().any(Timeline::is_running)
+            || self.focus.iter().any(Timeline::is_running)
     }
 }
 
@@ -306,5 +363,17 @@ mod tests {
         assert!(anim.layout() < mid);
         run(&mut anim, 20);
         assert!((anim.layout() - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn timeline_never_overshoots_its_target() {
+        let mut timeline = Timeline::new(0.1, Easing::Out);
+        timeline.set(true);
+        timeline.tick(10.0);
+        assert_eq!(timeline.progress, 1.0);
+        timeline.set(false);
+        timeline.tick(10.0);
+        assert_eq!(timeline.progress, 0.0);
+        assert!(!timeline.is_running());
     }
 }
