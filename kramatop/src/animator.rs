@@ -26,6 +26,7 @@ impl Animator {
                 "layout" EaseInOut [0] 0.22 s;
                 "bars" EaseOut [0] 1.0 s;
                 "panel" EaseOut [0, 1, 2, 3, 4] 0.18 s;
+                "focus" EaseOut [0, 1, 2, 3, 4] 0.18 s;
             ),
         }
     }
@@ -148,6 +149,16 @@ impl Animator {
         self.value("panel", panel.index() as u32)
     }
 
+    /// Starts or reverses a panel's title focus bar.
+    pub fn toggle_focus(&mut self, panel: Panel, focused: bool) {
+        self.animate_to("focus", panel.index() as u32, focused);
+    }
+
+    /// Focus bar progress: 0 = unfocused, 1 = fully focused.
+    pub fn focus(&self, panel: Panel) -> f32 {
+        self.value("focus", panel.index() as u32)
+    }
+
     /// Whether any animation is still running.
     pub fn is_running(&self) -> bool {
         self.krama.is_any_animation_inprogress()
@@ -266,6 +277,22 @@ mod tests {
         anim.tick(Duration::from_millis(100));
         // At half speed the new progress advances by roughly 0.05.
         assert!(anim.bars() > before && anim.bars() < before + 0.15);
+    }
+
+    #[test]
+    fn focus_bar_fills_and_drains() {
+        let mut anim = Animator::new();
+        assert_eq!(anim.focus(Panel::Cpu), 0.0);
+        anim.toggle_focus(Panel::Cpu, true);
+        assert!(anim.is_running());
+        run(&mut anim, 20);
+        assert!((anim.focus(Panel::Cpu) - 1.0).abs() < 1e-3);
+        anim.toggle_focus(Panel::Cpu, false);
+        run(&mut anim, 5);
+        let mid = anim.focus(Panel::Cpu);
+        assert!(mid > 0.0 && mid < 1.0, "mid = {mid}");
+        run(&mut anim, 20);
+        assert!(anim.focus(Panel::Cpu) < 1e-3);
     }
 
     #[test]

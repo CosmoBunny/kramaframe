@@ -52,17 +52,20 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         &app.snapshot().gpu,
         app.displayed().gpu,
         app.focused_panel() == Panel::Gpu,
+        app.focus_progress(Panel::Gpu),
         app.action_label(Panel::Gpu),
         theme,
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw(
     buf: &mut Buffer,
     area: Rect,
     gpu: &GpuSnapshot,
     displayed_usage: f32,
     focused: bool,
+    focus: f32,
     action: Option<&str>,
     theme: &Theme,
 ) {
@@ -72,7 +75,7 @@ fn draw(
         return;
     }
 
-    let inner = frame::render(buf, area, "GPU", focused, action, theme);
+    let inner = frame::render(buf, area, "GPU", focused, focus, action, theme);
     if inner.width == 0 || inner.height == 0 {
         return;
     }

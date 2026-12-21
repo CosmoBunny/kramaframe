@@ -56,8 +56,9 @@ Panels tile into an adaptive grid (1 = full width, 2 = side by side,
 3 = two on top and one below, 4 = 2x2) and reflow with an animated
 shrink/grow when one is toggled. The first resize or move switches to a
 free-form arrangement where boxes stay inside the terminal, cannot overlap
-their neighbours, and stay edge-to-edge when resized or moved; the focused
-panel is marked with `█` and an accent border.
+their neighbours, and stay edge-to-edge when resized or moved. The focused
+panel's title marker animates through `▁▂▃▄▅▆▇█` and drains back down when
+focus moves elsewhere; its border uses the accent color.
 Each panel box carries its title, an `[X]` close button top-right and a
 contextual `[action]` button bottom-right.
 

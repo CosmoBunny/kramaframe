@@ -129,6 +129,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         area,
         "RAM",
         app.focused_panel() == Panel::Ram,
+        app.focus_progress(Panel::Ram),
         app.action_label(Panel::Ram),
         theme,
     );

@@ -16,6 +16,10 @@ use crate::theme::Theme;
 /// Width of the `[X]` close button.
 const CLOSE_WIDTH: u16 = 3;
 
+/// Title marker frames: the focus bar fills while focused and drains while
+/// another panel takes focus.
+const FOCUS_STEPS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+
 /// Draws the panel frame over `rect`, clearing everything inside it first.
 /// Returns the inner content area (empty when the panel is too small).
 pub fn render(
@@ -23,6 +27,7 @@ pub fn render(
     rect: Rect,
     title: &str,
     focused: bool,
+    focus: f32,
     action: Option<&str>,
     theme: &Theme,
 ) -> Rect {
@@ -39,7 +44,9 @@ pub fn render(
         }
     }
 
-    let border_color = if focused { theme.accent } else { theme.dim };
+    // Highlight stays on until the closing animation has drained.
+    let highlighted = focused || focus > 0.01;
+    let border_color = if highlighted { theme.accent } else { theme.dim };
     let border = Style::default().fg(border_color);
     let title_style = Style::default().fg(theme.accent);
 
@@ -59,13 +66,18 @@ pub fn render(
             put(buf, x, rect.y, "─", border);
         }
     }
-    let marker = if focused { "█" } else { "┌" };
+    let marker = if highlighted {
+        let step = (focus.clamp(0.0, 1.0) * (FOCUS_STEPS.len() - 1) as f32).round() as usize;
+        FOCUS_STEPS[step.min(FOCUS_STEPS.len() - 1)].to_string()
+    } else {
+        "┌".to_string()
+    };
     put(
         buf,
         rect.x,
         rect.y,
-        marker,
-        Style::default().fg(if focused { theme.accent } else { theme.dim }),
+        &marker,
+        Style::default().fg(border_color),
     );
     put(buf, right - 1, rect.y, "┐", border);
 
@@ -96,7 +108,11 @@ pub fn render(
             close.x + 1,
             close.y,
             "X",
-            Style::default().fg(if focused { theme.accent } else { theme.muted }),
+            Style::default().fg(if highlighted {
+                theme.accent
+            } else {
+                theme.muted
+            }),
         );
         put(buf, close.x + 2, close.y, "]", border);
         // The little dash between [X] and the corner.
@@ -125,7 +141,11 @@ pub fn render(
     if let (Some(button), Some(label)) = (action_rect, action) {
         let text = format!("[{label}]");
         for (index, ch) in text.chars().enumerate() {
-            let color = if focused { theme.accent } else { theme.muted };
+            let color = if highlighted {
+                theme.accent
+            } else {
+                theme.muted
+            };
             put(
                 buf,
                 button.x + index as u16,
@@ -195,7 +215,7 @@ mod tests {
     use super::*;
     use crate::theme::THEMES;
 
-    fn paint(rect: Rect, focused: bool, action: Option<&str>) -> Buffer {
+    fn paint(rect: Rect, focused: bool, focus: f32, action: Option<&str>) -> Buffer {
         let mut buf = Buffer::empty(Rect::new(0, 0, 30, 8));
         // Paint junk first to prove the frame clears its footprint.
         for y in 0..buf.area.height {
@@ -203,7 +223,7 @@ mod tests {
                 buf[(x, y)].set_symbol("x");
             }
         }
-        render(&mut buf, rect, "Title", focused, action, &THEMES[0]);
+        render(&mut buf, rect, "Title", focused, focus, action, &THEMES[0]);
         buf
     }
 
@@ -213,7 +233,7 @@ mod tests {
 
     #[test]
     fn draws_title_close_and_action() {
-        let buf = paint(Rect::new(0, 0, 30, 6), true, Some("graph"));
+        let buf = paint(Rect::new(0, 0, 30, 6), true, 1.0, Some("graph"));
         let top = row(&buf, 0);
         assert!(top.starts_with("█ Title "), "{top}");
         assert!(top.ends_with("[X]─┐"), "{top}");
@@ -225,7 +245,7 @@ mod tests {
 
     #[test]
     fn unfocused_uses_plain_corner() {
-        let buf = paint(Rect::new(0, 0, 20, 4), false, None);
+        let buf = paint(Rect::new(0, 0, 20, 4), false, 0.0, None);
         assert!(row(&buf, 0).starts_with("┌ Title"));
         assert!(row(&buf, 3).starts_with("└"));
         assert!(!row(&buf, 0).contains('█'));
@@ -239,6 +259,7 @@ mod tests {
             Rect::new(0, 0, 7, 3),
             "Title",
             true,
+            1.0,
             Some("graph"),
             &THEMES[0],
         );
@@ -251,8 +272,28 @@ mod tests {
     }
 
     #[test]
+    fn focus_bar_fills_and_drains() {
+        for (progress, glyph) in [(0.07, '▁'), (3.0 / 7.0, '▄'), (1.0, '█')] {
+            let mut buf = Buffer::empty(Rect::new(0, 0, 20, 4));
+            render(
+                &mut buf,
+                Rect::new(0, 0, 20, 4),
+                "Title",
+                progress > 0.0,
+                progress,
+                None,
+                &THEMES[0],
+            );
+            assert_eq!(buf[(0, 0)].symbol(), glyph.to_string());
+        }
+        // A fully unfocused panel keeps its plain corner.
+        let buf = paint(Rect::new(0, 0, 20, 4), false, 0.0, None);
+        assert_eq!(buf[(0, 0)].symbol(), "┌");
+    }
+
+    #[test]
     fn clears_outside_and_inside_footprint() {
-        let buf = paint(Rect::new(2, 1, 12, 4), false, None);
+        let buf = paint(Rect::new(2, 1, 12, 4), false, 0.0, None);
         // Outside the rect the junk remains.
         assert_eq!(buf[(0, 0)].symbol(), "x");
         // Inside is cleared to spaces except the border.
@@ -268,6 +309,7 @@ mod tests {
                 Rect::new(0, 0, w, h),
                 "T",
                 true,
+                1.0,
                 Some("action"),
                 &THEMES[0],
             );

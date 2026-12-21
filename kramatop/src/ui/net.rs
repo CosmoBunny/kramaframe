@@ -66,6 +66,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         area,
         &app.snapshot().net,
         app.focused_panel() == Panel::Net,
+        app.focus_progress(Panel::Net),
         app.action_label(Panel::Net),
         theme,
     );
@@ -76,6 +77,7 @@ fn draw(
     area: Rect,
     net: &NetworkSnapshot,
     focused: bool,
+    focus: f32,
     action: Option<&str>,
     theme: &Theme,
 ) {
@@ -85,7 +87,7 @@ fn draw(
         return;
     }
 
-    let inner = frame::render(buf, area, "NET", focused, action, theme);
+    let inner = frame::render(buf, area, "NET", focused, focus, action, theme);
     if inner.width == 0 || inner.height == 0 {
         return;
     }

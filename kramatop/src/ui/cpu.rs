@@ -67,17 +67,20 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         app.snapshot(),
         app.displayed(),
         app.focused_panel() == Panel::Cpu,
+        app.focus_progress(Panel::Cpu),
         app.action_label(Panel::Cpu),
         theme,
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw(
     buf: &mut Buffer,
     area: Rect,
     snapshot: &SystemSnapshot,
     values: &BarValues,
     focused: bool,
+    focus: f32,
     action: Option<&str>,
     theme: &Theme,
 ) {
@@ -85,7 +88,7 @@ fn draw(
         return;
     }
 
-    let inner = frame::render(buf, area, "CPU", focused, action, theme);
+    let inner = frame::render(buf, area, "CPU", focused, focus, action, theme);
     if inner.width == 0 || inner.height == 0 {
         return;
     }
@@ -178,6 +181,7 @@ mod tests {
                     snapshot,
                     &values,
                     false,
+                    0.0,
                     None,
                     &THEMES[0],
                 )

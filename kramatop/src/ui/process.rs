@@ -59,6 +59,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         area,
         "PROCESSES",
         app.focused_panel() == Panel::Process,
+        app.focus_progress(Panel::Process),
         app.action_label(Panel::Process),
         theme,
     );

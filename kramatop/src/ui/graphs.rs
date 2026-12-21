@@ -66,6 +66,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme, kind: GraphKi
         area,
         kind.title(),
         app.focused_panel() == panel,
+        app.focus_progress(panel),
         app.action_label(panel),
         theme,
     );

@@ -76,7 +76,8 @@ impl App {
                 animator.toggle_panel(panel, true);
             }
         }
-        // The first frame starts with fully settled bars.
+        // The first frame starts with the initial panel focused and settled.
+        animator.toggle_focus(Panel::Process, true);
         if config.animations {
             animator.restart_bars(config.interval);
         }
@@ -307,10 +308,65 @@ impl App {
     fn set_manual_rect(&mut self, panel: Panel, rect: Rect) {
         let old = self.manual_rects[panel.index()];
         let area = self.body();
+        let mut rect = rect;
+        // A resize at the terminal edge becomes a resize of the opposite
+        // (internal) edge: the outer bound stays put and the neighbour takes
+        // the space, so boxes still tile the whole screen. Moves are left
+        // alone so a panel can leave the edge.
+        let resizing = rect.width != old.width || rect.height != old.height;
+        if resizing && old.right() == area.right() && rect.right() < old.right() {
+            let shift = area.right() - rect.right();
+            rect.x += shift;
+        }
+        if resizing && old.x == area.x && rect.x > old.x {
+            let width = rect.width;
+            rect.x = old.x;
+            rect.width = width;
+        }
+        if resizing && old.bottom() == area.bottom() && rect.bottom() < old.bottom() {
+            let shift = area.bottom() - rect.bottom();
+            rect.y += shift;
+        }
+        if resizing && old.y == area.y && rect.y > old.y {
+            let height = rect.height;
+            rect.y = old.y;
+            rect.height = height;
+        }
+
         let mut rects = self.manual_rects;
         rects[panel.index()] = rect;
-        // Neighbours absorb the freed (or taken) space so manual resizing
-        // never leaves a gap between adjacent panels.
+        // Panels in the same row share a height; panels in the same column
+        // share a width. Resizing one edge resizes that whole strip.
+        if rect.height != old.height {
+            for other in Panel::ALL {
+                if other == panel || !self.panels.is_shown(other) {
+                    continue;
+                }
+                let sibling = rects[other.index()];
+                if spans_overlap(sibling.y, sibling.bottom(), old.y, old.bottom()) {
+                    rects[other.index()] = Rect {
+                        y: rect.y,
+                        height: rect.height,
+                        ..sibling
+                    };
+                }
+            }
+        }
+        if rect.width != old.width {
+            for other in Panel::ALL {
+                if other == panel || !self.panels.is_shown(other) {
+                    continue;
+                }
+                let sibling = rects[other.index()];
+                if spans_overlap(sibling.x, sibling.right(), old.x, old.right()) {
+                    rects[other.index()] = Rect {
+                        x: rect.x,
+                        width: rect.width,
+                        ..sibling
+                    };
+                }
+            }
+        }
         pack_rects(&mut rects, panel, old, rect, area, &self.panels);
         if !valid_rects(&rects, area, &self.panels) {
             return;
@@ -368,6 +424,16 @@ impl App {
         false
     }
 
+    /// Moves focus and plays the title focus bar forward/backward.
+    fn set_focus(&mut self, panel: Panel) {
+        if self.focused == panel {
+            return;
+        }
+        self.animator.toggle_focus(self.focused, false);
+        self.animator.toggle_focus(panel, true);
+        self.focused = panel;
+    }
+
     fn ensure_focus(&mut self) {
         if self.panels.is_shown(self.focused) {
             return;
@@ -377,7 +443,7 @@ impl App {
             .copied()
             .find(|panel| self.panels.is_shown(*panel))
         {
-            self.focused = panel;
+            self.set_focus(panel);
         }
     }
 
@@ -582,13 +648,15 @@ impl App {
             if !valid {
                 continue;
             }
-            let score = primary + 2 * perpendicular;
+            // Strongly prefer a panel on the same row/column, so a wide
+            // panel below never wins a tie with a true horizontal neighbour.
+            let score = primary + 4 * perpendicular;
             if best.is_none_or(|(current, _)| score < current) {
                 best = Some((score, panel));
             }
         }
         if let Some((_, panel)) = best {
-            self.focused = panel;
+            self.set_focus(panel);
         }
     }
 
@@ -698,7 +766,7 @@ impl App {
                 continue;
             }
             if frame::close_rect(rect).is_some_and(|close| contains(close, x, y)) {
-                self.focused = panel;
+                self.set_focus(panel);
                 self.close_panel(panel);
                 return;
             }
@@ -707,12 +775,12 @@ impl App {
                 .and_then(|label| frame::action_rect(rect, label))
                 .is_some_and(|button| contains(button, x, y))
             {
-                self.focused = panel;
+                self.set_focus(panel);
                 self.trigger_action(panel);
                 return;
             }
 
-            self.focused = panel;
+            self.set_focus(panel);
             self.begin_manual();
             let rect = self.manual_rects[panel.index()];
             let left = x == rect.x;
@@ -869,6 +937,11 @@ impl App {
         self.focused
     }
 
+    /// Eased progress of a panel's animated title focus bar.
+    pub fn focus_progress(&self, panel: Panel) -> f32 {
+        self.animator.focus(panel)
+    }
+
     /// Label of the focused panel's contextual action button.
     pub fn action_label(&self, panel: Panel) -> Option<&'static str> {
         match (panel, self.panels.mode(panel)) {
@@ -972,6 +1045,7 @@ impl App {
             hash.u32(u32::from(rect.width));
             hash.u32(u32::from(rect.height));
             hash.u32(quantize_unit(self.animator.panel(panel)));
+            hash.u32(quantize_unit(self.animator.focus(panel)));
         }
         hash.u32(quantize_unit(self.animator.layout()));
         hash.u32(self.focused.index() as u32);
@@ -1091,6 +1165,20 @@ fn valid_rects(rects: &[Rect; PANEL_COUNT], area: Rect, panels: &PanelSet) -> bo
     true
 }
 
+fn return_horizontal(
+    rect: Rect,
+    x: u16,
+    width: u16,
+    rects: &mut [Rect; PANEL_COUNT],
+    panel: Panel,
+) {
+    rects[panel.index()] = Rect { x, width, ..rect };
+}
+
+fn return_vertical(rect: Rect, y: u16, height: u16, rects: &mut [Rect; PANEL_COUNT], panel: Panel) {
+    rects[panel.index()] = Rect { y, height, ..rect };
+}
+
 /// Shifts panels adjacent to `changed` into the space it freed or took, so
 /// manual layouts stay gap-free. Panel order decides ties on cascades.
 fn pack_rects(
@@ -1118,8 +1206,24 @@ fn pack_rects(
         let mut dy = 0;
 
         if moved {
-            // Everything sharing the moved panel's row or column slides the
-            // same way: panels ahead make room, panels behind fill the gap.
+            // Panels behind fill the vacated strip; panels ahead make room
+            // by moving their near edge while keeping the far edge pinned.
+            if left_dx > 0 && y_overlap && rect.x >= old.right() {
+                let x = i32::from(rect.x) + left_dx;
+                let width = i32::from(rect.right()) - x;
+                if width >= i32::from(layout::MIN_WIDTH) {
+                    return_horizontal(rect, x as u16, width as u16, &mut *rects, other);
+                }
+                continue;
+            }
+            if top_dy > 0 && x_overlap && rect.y >= old.bottom() {
+                let y = i32::from(rect.y) + top_dy;
+                let height = i32::from(rect.bottom()) - y;
+                if height >= i32::from(layout::MIN_HEIGHT) {
+                    return_vertical(rect, y as u16, height as u16, &mut *rects, other);
+                }
+                continue;
+            }
             if left_dx != 0 && y_overlap {
                 dx = left_dx;
             }
@@ -1127,21 +1231,43 @@ fn pack_rects(
                 dy = top_dy;
             }
         } else {
-            // A resize moves only the neighbours beyond the changed edge.
+            // A resize changes the near edge of neighbours beyond it, while
+            // their far edge stays put. That keeps rows and columns packed.
             if y_overlap {
                 if right_dx != 0 && rect.x >= old.right() {
-                    dx = right_dx;
-                } else if left_dx != 0 && rect.right() <= old.x {
-                    dx = left_dx;
+                    let x = (i32::from(rect.x) + right_dx).clamp(0, i32::from(u16::MAX));
+                    let width = i32::from(rect.right()) - x;
+                    if width >= i32::from(layout::MIN_WIDTH) {
+                        return_horizontal(rect, x as u16, width as u16, &mut *rects, other);
+                    }
+                    continue;
+                }
+                if left_dx != 0 && rect.right() <= old.x {
+                    let width = i32::from(rect.width) + left_dx;
+                    if width >= i32::from(layout::MIN_WIDTH) {
+                        return_horizontal(rect, rect.x, width as u16, &mut *rects, other);
+                    }
+                    continue;
                 }
             }
             if x_overlap {
                 if bottom_dy != 0 && rect.y >= old.bottom() {
-                    dy = bottom_dy;
-                } else if top_dy != 0 && rect.bottom() <= old.y {
-                    dy = top_dy;
+                    let y = (i32::from(rect.y) + bottom_dy).clamp(0, i32::from(u16::MAX));
+                    let height = i32::from(rect.bottom()) - y;
+                    if height >= i32::from(layout::MIN_HEIGHT) {
+                        return_vertical(rect, y as u16, height as u16, &mut *rects, other);
+                    }
+                    continue;
+                }
+                if top_dy != 0 && rect.bottom() <= old.y {
+                    let height = i32::from(rect.height) + top_dy;
+                    if height >= i32::from(layout::MIN_HEIGHT) {
+                        return_vertical(rect, rect.y, height as u16, &mut *rects, other);
+                    }
+                    continue;
                 }
             }
+            continue;
         }
         if dx == 0 && dy == 0 {
             continue;
@@ -1591,6 +1717,35 @@ mod tests {
     }
 
     #[test]
+    fn alt_right_prefers_the_panel_in_the_same_row() {
+        let (mut app, _) = make_app();
+        app.resize(Rect::new(0, 0, 120, 30));
+        app.handle_key_event(key(KeyCode::Up, KeyModifiers::ALT));
+        assert_eq!(app.focused_panel(), Panel::Cpu);
+        app.handle_key_event(key(KeyCode::Right, KeyModifiers::ALT));
+        assert_eq!(app.focused_panel(), Panel::Ram);
+    }
+
+    #[test]
+    fn focus_change_animates_title_bars_in_both_directions() {
+        let (mut app, _) = make_app();
+        assert!((app.focus_progress(Panel::Process) - 1.0).abs() < 1e-3);
+        assert_eq!(app.focus_progress(Panel::Cpu), 0.0);
+
+        app.handle_key_event(key(KeyCode::Up, KeyModifiers::ALT));
+        assert_eq!(app.focused_panel(), Panel::Cpu);
+        app.tick(Duration::from_millis(16));
+        let draining = app.focus_progress(Panel::Process);
+        let filling = app.focus_progress(Panel::Cpu);
+        assert!(draining < 1.0 && draining > 0.0, "draining = {draining}");
+        assert!(filling > 0.0 && filling < 1.0, "filling = {filling}");
+
+        settle(&mut app);
+        assert!(app.focus_progress(Panel::Process) < 1e-3);
+        assert!((app.focus_progress(Panel::Cpu) - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
     fn shift_arrows_resize_the_focused_panel_with_limits() {
         let (mut app, _) = make_app();
         app.handle_key_event(key(KeyCode::Up, KeyModifiers::ALT));
@@ -1612,8 +1767,10 @@ mod tests {
         assert_eq!(shorter.height, before.height - 1);
         app.handle_key_event(key(KeyCode::Down, KeyModifiers::SHIFT));
         assert_eq!(app.panel_rect(Panel::Cpu).height, before.height);
+        // The process panel below makes room, so growth past the original
+        // boundary is allowed.
         app.handle_key_event(key(KeyCode::Down, KeyModifiers::SHIFT));
-        assert_eq!(app.panel_rect(Panel::Cpu).height, before.height);
+        assert_eq!(app.panel_rect(Panel::Cpu).height, before.height + 1);
         // Never shrinks below the minimum size.
         for _ in 0..40 {
             app.handle_key_event(key(KeyCode::Up, KeyModifiers::SHIFT));
@@ -1635,7 +1792,7 @@ mod tests {
         let moved = app.panel_rect(Panel::Ram);
         assert_eq!(shrunk.width, cpu.width - 1);
         assert_eq!(moved.x, shrunk.right(), "shrink must not leave a gap");
-        assert_eq!(moved.width, ram.width);
+        assert_eq!(moved.width, ram.width + 1);
 
         // Growing it pushes RAM back, still without a gap.
         app.handle_key_event(key(KeyCode::Right, KeyModifiers::SHIFT));
@@ -1668,8 +1825,11 @@ mod tests {
         let (mut app, _) = make_app();
         app.handle_key_event(key(KeyCode::Up, KeyModifiers::ALT));
         let before = app.panel_rect(Panel::Cpu);
-        // Blocked while the panel fills its tiled cell.
+        // Moving into a neighbour shifts it instead of being blocked.
         app.handle_key_event(key(KeyCode::Right, KeyModifiers::ALT | KeyModifiers::SHIFT));
+        assert_eq!(app.panel_rect(Panel::Cpu).x, before.x + 1);
+        app.handle_key(KeyCode::Char('r'));
+        settle(&mut app);
         assert_eq!(app.panel_rect(Panel::Cpu), before);
 
         // Free a row and a column, then shift the panel into the gap.
