@@ -3,11 +3,13 @@
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
-use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table};
+use ratatui::widgets::{Cell, Paragraph, Row, Table};
 
 use super::memory::human_bytes;
 use crate::app::App;
+use crate::layout::Panel;
 use crate::theme::Theme;
+use crate::ui::frame;
 
 /// Table columns, in display order.
 const HEADERS: [&str; 5] = ["PID", "NAME", "CPU%", "MEM", "STATE"];
@@ -52,14 +54,14 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
 
     let snapshot = app.snapshot();
 
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.dim))
-        .title(" PROCESSES ")
-        .title_style(Style::default().fg(theme.accent));
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-
+    let inner = frame::render(
+        f.buffer_mut(),
+        area,
+        "PROCESSES",
+        app.focused_panel() == Panel::Process,
+        app.action_label(Panel::Process),
+        theme,
+    );
     if inner.width == 0 || inner.height == 0 {
         return;
     }

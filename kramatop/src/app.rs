@@ -3,18 +3,31 @@
 
 use std::time::Duration;
 
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{
+    KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::layout::Rect;
 
 use crate::animator::Animator;
+use crate::bars::{self, BarValues, Bars};
 use crate::config::Config;
 use crate::history::History;
-use crate::layout::{self, Mode, PANEL_COUNT, Panel, PanelSet};
+use crate::layout::{self, Dir, Edges, Mode, PANEL_COUNT, Panel, PanelSet};
 use crate::metrics::{Metrics, SystemSnapshot};
 use crate::theme::Theme;
+use crate::ui::{bar, cpu, frame, memory};
 
 /// Sampling intervals cycled with `-` / `+`, in milliseconds.
 pub const INTERVALS: [u64; 7] = [100, 200, 250, 500, 1000, 2000, 5000];
+
+/// An in-progress mouse drag on one panel.
+#[derive(Clone, Copy)]
+struct Drag {
+    panel: Panel,
+    start_rect: Rect,
+    start_mouse: (u16, u16),
+    edges: Edges,
+}
 
 /// All mutable state of a kramatop session.
 pub struct App {
@@ -31,6 +44,14 @@ pub struct App {
     rects: [Rect; PANEL_COUNT],
     /// Visibility at the last retarget, so only changed panels fade.
     visible: [bool; PANEL_COUNT],
+    /// Smoothed bar values: previous/next targets and the current frame.
+    bars: Bars,
+    displayed: BarValues,
+    /// User-arranged panel rects; `manual` switches off automatic tiling.
+    manual: bool,
+    manual_rects: [Rect; PANEL_COUNT],
+    focused: Panel,
+    drag: Option<Drag>,
     history: History,
     menu_open: bool,
     menu_index: usize,
@@ -55,6 +76,10 @@ impl App {
                 animator.toggle_panel(panel, true);
             }
         }
+        // The first frame starts with fully settled bars.
+        if config.animations {
+            animator.restart_bars(config.interval);
+        }
         animator.tick(Duration::from_secs(1));
 
         let mut visible = [false; PANEL_COUNT];
@@ -64,6 +89,10 @@ impl App {
 
         let mut history = History::new();
         history.push(&snapshot);
+
+        let bars = Bars::new(&snapshot);
+        let mut displayed = BarValues::from_snapshot(&snapshot);
+        bars.interpolate(1.0, &mut displayed);
 
         Self {
             metrics,
@@ -76,6 +105,12 @@ impl App {
             to: [Rect::default(); PANEL_COUNT],
             rects: [Rect::default(); PANEL_COUNT],
             visible,
+            bars,
+            displayed,
+            manual: false,
+            manual_rects: [Rect::default(); PANEL_COUNT],
+            focused: Panel::Process,
+            drag: None,
             history,
             menu_open: false,
             menu_index: 0,
@@ -86,27 +121,49 @@ impl App {
         }
     }
 
-    /// Tells the app the terminal size; re-tiles the panels.
+    /// Tells the app the terminal size; re-tiles or rescales the panels.
     pub fn resize(&mut self, area: Rect) {
         if self.area == area {
             return;
         }
         let first = self.area.width == 0 || self.area.height == 0;
+        let old_body = layout::screen(self.area).body;
         self.area = area;
+        let body = layout::screen(area).body;
 
-        let target = layout::tile(layout::screen(area).body, &self.panels);
-        if first || !self.animator.is_running() {
-            // Nothing to animate from: snap to the new tiling.
+        let mut manual_snap = self.manual;
+        let target = if self.manual {
+            self.scale_manual(old_body, body);
+            if self.manual_valid(body) {
+                self.manual_targets()
+            } else {
+                // Too small to keep the arrangement; fall back to tiling.
+                self.manual = false;
+                manual_snap = false;
+                layout::tile(body, &self.panels)
+            }
+        } else {
+            layout::tile(body, &self.panels)
+        };
+
+        if manual_snap {
             self.from = target;
+            self.to = target;
             self.rects = target;
         } else {
-            // Mid-animation: continue from where the panels are.
-            self.from = self.rects;
-            self.animator.retarget_layout();
+            if first || !self.animator.is_running() {
+                // Nothing to animate from: snap to the new tiling.
+                self.from = target;
+                self.rects = target;
+            } else {
+                // Mid-animation: continue from where the panels are.
+                self.from = self.rects;
+                self.animator.retarget_layout();
+            }
+            self.to = target;
+            self.anchor_hidden();
+            self.update_rects();
         }
-        self.to = target;
-        self.anchor_hidden();
-        self.update_rects();
     }
 
     /// Advances animations and samples metrics when the interval elapsed.
@@ -119,13 +176,29 @@ impl App {
             self.animator.tick(Duration::from_secs(1));
         }
         self.update_rects();
+        self.update_display();
 
         self.since_sample += dt;
         if self.since_sample >= self.config.interval {
             self.snapshot = self.metrics.sample();
             self.history.push(&self.snapshot);
             self.since_sample = Duration::ZERO;
+            self.bars.retarget(&self.displayed, &self.snapshot);
+            if self.config.animations {
+                self.animator.restart_bars(self.config.interval);
+            }
+            self.update_display();
         }
+    }
+
+    /// Recomputes the displayed bar values from the shared transition clock.
+    fn update_display(&mut self) {
+        let t = if self.config.animations {
+            self.animator.bars()
+        } else {
+            1.0
+        };
+        self.bars.interpolate(t, &mut self.displayed);
     }
 
     /// Recomputes panel rects from the layout tween.
@@ -154,8 +227,19 @@ impl App {
     /// Re-tiles after a panel change, starting the animations from the
     /// current on-screen rects so mid-flight toggles never snap.
     fn retarget(&mut self) {
+        let target = layout::tile(layout::screen(self.area).body, &self.panels);
+        self.animate_to_targets(target);
+    }
+
+    /// Retargets to the user-arranged rects instead of the automatic tiling.
+    fn retarget_manual(&mut self) {
+        let target = self.manual_targets();
+        self.animate_to_targets(target);
+    }
+
+    fn animate_to_targets(&mut self, target: [Rect; PANEL_COUNT]) {
         self.from = self.rects;
-        self.to = layout::tile(layout::screen(self.area).body, &self.panels);
+        self.to = target;
         self.anchor_hidden();
         self.animator.retarget_layout();
 
@@ -175,14 +259,164 @@ impl App {
         self.update_rects();
     }
 
-    /// Handles a full key event so Ctrl-C can be recognised (raw mode stops
-    /// the terminal from turning it into a signal).
+    fn body(&self) -> Rect {
+        layout::screen(self.area).body
+    }
+
+    /// Target rects for the current panel set in manual mode.
+    fn manual_targets(&self) -> [Rect; PANEL_COUNT] {
+        let mut target = [Rect::default(); PANEL_COUNT];
+        for panel in Panel::ALL {
+            if self.panels.is_shown(panel) {
+                target[panel.index()] = self.manual_rects[panel.index()];
+            }
+        }
+        target
+    }
+
+    /// Rects of the other visible panels, used as obstacles.
+    fn other_rects(&self, exclude: Panel) -> Vec<Rect> {
+        Panel::ALL
+            .iter()
+            .copied()
+            .filter(|panel| *panel != exclude && self.panels.is_shown(*panel))
+            .map(|panel| self.manual_rects[panel.index()])
+            .filter(|rect| rect.width > 0 && rect.height > 0)
+            .collect()
+    }
+
+    /// Switches to manual layout, seeded from the current targets so the
+    /// first resize or move starts from the tiled arrangement.
+    fn begin_manual(&mut self) {
+        if self.manual {
+            return;
+        }
+        self.manual = true;
+        for panel in Panel::ALL {
+            self.manual_rects[panel.index()] = if self.panels.is_shown(panel) {
+                self.to[panel.index()]
+            } else {
+                Rect::default()
+            };
+        }
+        // Snap any running layout tween to its target.
+        self.from = self.to;
+        self.rects = self.to;
+    }
+
+    fn set_manual_rect(&mut self, panel: Panel, rect: Rect) {
+        self.manual_rects[panel.index()] = rect;
+        let target = self.manual_targets();
+        self.from = target;
+        self.to = target;
+        self.rects = target;
+    }
+
+    fn scale_manual(&mut self, from: Rect, to: Rect) {
+        if from.width == 0 || from.height == 0 || to.width == 0 || to.height == 0 {
+            return;
+        }
+        for panel in Panel::ALL {
+            let rect = self.manual_rects[panel.index()];
+            if rect.width == 0 || rect.height == 0 {
+                continue;
+            }
+            let x = to.x as u32
+                + rect.x.saturating_sub(from.x) as u32 * to.width as u32 / from.width as u32;
+            let y = to.y as u32
+                + rect.y.saturating_sub(from.y) as u32 * to.height as u32 / from.height as u32;
+            let min_w = layout::MIN_WIDTH.min(to.width) as u32;
+            let min_h = layout::MIN_HEIGHT.min(to.height) as u32;
+            let w = (rect.width as u32 * to.width as u32 / from.width as u32)
+                .max(min_w)
+                .min(to.width as u32);
+            let h = (rect.height as u32 * to.height as u32 / from.height as u32)
+                .max(min_h)
+                .min(to.height as u32);
+            let x = x.min(to.right() as u32 - w);
+            let y = y.min(to.bottom() as u32 - h);
+            self.manual_rects[panel.index()] = Rect::new(x as u16, y as u16, w as u16, h as u16);
+        }
+    }
+
+    fn manual_valid(&self, area: Rect) -> bool {
+        let mut placed: Vec<Rect> = Vec::new();
+        for panel in Panel::ALL {
+            if !self.panels.is_shown(panel) {
+                continue;
+            }
+            let rect = self.manual_rects[panel.index()];
+            if !layout::fits(rect, area, &placed) {
+                return false;
+            }
+            placed.push(rect);
+        }
+        true
+    }
+
+    /// Picks a spot for a newly shown panel in manual mode.
+    fn place_manual(&mut self, panel: Panel) -> bool {
+        let area = self.body();
+        let others = self.other_rects(panel);
+        let last = self.manual_rects[panel.index()];
+        let tiled = layout::tile(area, &self.panels)[panel.index()];
+        for candidate in [last, tiled] {
+            if layout::fits(candidate, area, &others) {
+                self.manual_rects[panel.index()] = candidate;
+                return true;
+            }
+        }
+        false
+    }
+
+    fn ensure_focus(&mut self) {
+        if self.panels.is_shown(self.focused) {
+            return;
+        }
+        if let Some(panel) = Panel::ALL
+            .iter()
+            .copied()
+            .find(|panel| self.panels.is_shown(*panel))
+        {
+            self.focused = panel;
+        }
+    }
+
+    /// Handles a full key event so Ctrl-C and modifier combos can be
+    /// recognised (raw mode stops the terminal from turning them into signals).
     pub fn handle_key_event(&mut self, key: KeyEvent) {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             self.quit = true;
             return;
         }
+        if self.handle_modified_key(&key) {
+            return;
+        }
         self.handle_key(key.code);
+    }
+
+    /// Alt+arrows move focus, Shift+arrows resize and Shift+Alt+arrows move
+    /// the focused panel. Returns whether the event was consumed.
+    fn handle_modified_key(&mut self, key: &KeyEvent) -> bool {
+        if self.menu_open || self.show_help {
+            return false;
+        }
+        let dir = match key.code {
+            KeyCode::Left => Dir::Left,
+            KeyCode::Right => Dir::Right,
+            KeyCode::Up => Dir::Up,
+            KeyCode::Down => Dir::Down,
+            _ => return false,
+        };
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        match (alt, shift) {
+            (true, true) => self.step_focused(false, dir),
+            (true, false) => self.focus_dir(dir),
+            (false, true) => self.step_focused(true, dir),
+            (false, false) => return false,
+        }
+        true
     }
 
     pub fn handle_key(&mut self, code: KeyCode) {
@@ -191,7 +425,16 @@ impl App {
 
             KeyCode::Char('m') | KeyCode::Char('M') => {
                 self.menu_open = !self.menu_open;
+                self.drag = None;
                 self.animator.toggle_menu(self.menu_open);
+            }
+
+            KeyCode::Char('x') | KeyCode::Char('X') if !self.menu_open => {
+                let panel = self.focused;
+                self.close_panel(panel);
+            }
+            KeyCode::Char('r') | KeyCode::Char('R') if !self.menu_open => {
+                self.reset_layout();
             }
 
             // Menu entries: `0` process, `1..=4` modules, `5..=8` graphs.
@@ -205,6 +448,7 @@ impl App {
 
             KeyCode::Char('h') | KeyCode::Char('H') | KeyCode::Char('?') | KeyCode::F(1) => {
                 self.show_help = !self.show_help;
+                self.drag = None;
                 self.animator.toggle_help(self.show_help);
             }
 
@@ -237,6 +481,10 @@ impl App {
                 let index = self.menu_index;
                 self.apply_menu(index);
             }
+            KeyCode::Enter if !self.show_help => {
+                let panel = self.focused;
+                self.trigger_action(panel);
+            }
 
             _ => {}
         }
@@ -247,8 +495,243 @@ impl App {
         let Some((panel, mode)) = Panel::from_menu(index) else {
             return;
         };
+        let was_shown = self.panels.is_shown(panel);
         self.panels.toggle(panel, mode);
+        let now_shown = self.panels.is_shown(panel);
+        if was_shown && now_shown {
+            // Detail <-> graph keeps the panel in place.
+            return;
+        }
+        self.after_visibility(panel, was_shown, now_shown);
+    }
+
+    fn after_visibility(&mut self, panel: Panel, was_shown: bool, now_shown: bool) {
+        if was_shown == now_shown {
+            return;
+        }
+        if self.manual {
+            if now_shown && !self.place_manual(panel) {
+                // No free spot for the panel: fall back to automatic tiling.
+                self.manual = false;
+                self.retarget();
+            } else {
+                self.retarget_manual();
+            }
+        } else {
+            self.retarget();
+        }
+        self.metrics
+            .set_gpu_active(self.panels.is_shown(Panel::Gpu));
+        if !now_shown && self.focused == panel {
+            self.ensure_focus();
+        }
+    }
+
+    /// Closes the panel, if it is visible.
+    fn close_panel(&mut self, panel: Panel) {
+        let Some(mode) = self.panels.mode(panel) else {
+            return;
+        };
+        self.panels.toggle(panel, mode);
+        self.after_visibility(panel, true, false);
+    }
+
+    /// Runs a panel's action button: module panels toggle detail/graph and
+    /// the process table opens the menu.
+    fn trigger_action(&mut self, panel: Panel) {
+        let Some(mode) = self.panels.mode(panel) else {
+            return;
+        };
+        if panel == Panel::Process {
+            self.menu_open = true;
+            self.animator.toggle_menu(true);
+            return;
+        }
+        let target = match mode {
+            Mode::Detail => Mode::Graph,
+            Mode::Graph => Mode::Detail,
+        };
+        self.panels.toggle(panel, target);
+    }
+
+    /// Moves focus to the nearest visible panel in `dir`.
+    fn focus_dir(&mut self, dir: Dir) {
+        if !self.panels.is_shown(self.focused) {
+            self.ensure_focus();
+        }
+        let current = self.rects[self.focused.index()];
+        let cx = current.x as i32 * 2 + current.width as i32;
+        let cy = current.y as i32 * 2 + current.height as i32;
+        let mut best: Option<(i32, Panel)> = None;
+        for panel in Panel::ALL {
+            if panel == self.focused || !self.panels.is_shown(panel) {
+                continue;
+            }
+            let rect = self.rects[panel.index()];
+            let dx = rect.x as i32 * 2 + rect.width as i32 - cx;
+            let dy = rect.y as i32 * 2 + rect.height as i32 - cy;
+            let (primary, perpendicular, valid) = match dir {
+                Dir::Left => (-dx, dy.abs(), dx < 0),
+                Dir::Right => (dx, dy.abs(), dx > 0),
+                Dir::Up => (-dy, dx.abs(), dy < 0),
+                Dir::Down => (dy, dx.abs(), dy > 0),
+            };
+            if !valid {
+                continue;
+            }
+            let score = primary + 2 * perpendicular;
+            if best.is_none_or(|(current, _)| score < current) {
+                best = Some((score, panel));
+            }
+        }
+        if let Some((_, panel)) = best {
+            self.focused = panel;
+        }
+    }
+
+    /// Resizes or moves the focused panel by one cell.
+    fn step_focused(&mut self, resize: bool, dir: Dir) {
+        let panel = self.focused;
+        if !self.panels.is_shown(panel) {
+            return;
+        }
+        let current = if self.manual {
+            self.manual_rects[panel.index()]
+        } else {
+            self.to[panel.index()]
+        };
+        let area = self.body();
+        let others: Vec<Rect> = if self.manual {
+            self.other_rects(panel)
+        } else {
+            Panel::ALL
+                .iter()
+                .copied()
+                .filter(|other| *other != panel && self.panels.is_shown(*other))
+                .map(|other| self.to[other.index()])
+                .filter(|rect| rect.width > 0 && rect.height > 0)
+                .collect()
+        };
+        let next = if resize {
+            layout::resize(current, dir, area, &others)
+        } else {
+            let (dx, dy) = match dir {
+                Dir::Left => (-1, 0),
+                Dir::Right => (1, 0),
+                Dir::Up => (0, -1),
+                Dir::Down => (0, 1),
+            };
+            layout::move_rect(current, dx, dy, area, &others)
+        };
+        if next == current {
+            return;
+        }
+        self.begin_manual();
+        self.set_manual_rect(panel, next);
+    }
+
+    fn reset_layout(&mut self) {
+        self.manual = false;
+        self.drag = None;
         self.retarget();
+    }
+
+    /// Handles a mouse event: clicks on buttons, focus and drag resize/move.
+    pub fn handle_mouse(&mut self, mouse: MouseEvent) {
+        if matches!(mouse.kind, MouseEventKind::Up(MouseButton::Left)) {
+            self.drag = None;
+        }
+        if self.menu_open || self.show_help {
+            return;
+        }
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.mouse_down(mouse.column, mouse.row);
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                self.mouse_drag(mouse.column, mouse.row);
+            }
+            _ => {}
+        }
+    }
+
+    fn mouse_down(&mut self, x: u16, y: u16) {
+        let mut order = vec![self.focused];
+        order.extend(
+            Panel::ALL
+                .iter()
+                .copied()
+                .filter(|panel| *panel != self.focused),
+        );
+        for panel in order {
+            if !self.panels.is_shown(panel) {
+                continue;
+            }
+            let rect = self.panel_rect(panel);
+            if !contains(rect, x, y) {
+                continue;
+            }
+            if frame::close_rect(rect).is_some_and(|close| contains(close, x, y)) {
+                self.focused = panel;
+                self.close_panel(panel);
+                return;
+            }
+            if self
+                .action_label(panel)
+                .and_then(|label| frame::action_rect(rect, label))
+                .is_some_and(|button| contains(button, x, y))
+            {
+                self.focused = panel;
+                self.trigger_action(panel);
+                return;
+            }
+
+            self.focused = panel;
+            self.begin_manual();
+            let rect = self.manual_rects[panel.index()];
+            let left = x == rect.x;
+            let right = x == rect.right().saturating_sub(1);
+            let top = y == rect.y;
+            let bottom = y == rect.bottom().saturating_sub(1);
+            let edges = Edges {
+                left,
+                right,
+                top: top && (left || right),
+                bottom,
+            };
+            self.drag = Some(Drag {
+                panel,
+                start_rect: rect,
+                start_mouse: (x, y),
+                edges,
+            });
+            return;
+        }
+    }
+
+    fn mouse_drag(&mut self, x: u16, y: u16) {
+        let Some(drag) = self.drag else {
+            return;
+        };
+        if !self.panels.is_shown(drag.panel) {
+            self.drag = None;
+            return;
+        }
+        let current = self.manual_rects[drag.panel.index()];
+        let area = self.body();
+        let others = self.other_rects(drag.panel);
+        let next = layout::drag_rect(
+            drag.start_rect,
+            drag.start_mouse,
+            (x, y),
+            drag.edges,
+            area,
+            &others,
+            current,
+        );
+        if next != current {
+            self.set_manual_rect(drag.panel, next);
+        }
     }
 
     /// Moves the sampling interval one step along [`INTERVALS`].
@@ -269,6 +752,7 @@ impl App {
             (position + 1).min(INTERVALS.len() - 1)
         };
         self.config.interval = Duration::from_millis(INTERVALS[next]);
+        self.animator.retime_bars(self.config.interval);
     }
 
     pub fn quit(&self) -> bool {
@@ -312,6 +796,25 @@ impl App {
         self.config.graph_style
     }
 
+    /// Smoothed bar values for the current frame.
+    pub fn displayed(&self) -> &BarValues {
+        &self.displayed
+    }
+
+    pub fn focused_panel(&self) -> Panel {
+        self.focused
+    }
+
+    /// Label of the focused panel's contextual action button.
+    pub fn action_label(&self, panel: Panel) -> Option<&'static str> {
+        match (panel, self.panels.mode(panel)) {
+            (Panel::Process, Some(_)) => Some("menu"),
+            (_, Some(Mode::Detail)) => Some("graph"),
+            (_, Some(Mode::Graph)) => Some("detail"),
+            _ => None,
+        }
+    }
+
     pub fn menu_open(&self) -> bool {
         self.menu_open
     }
@@ -348,6 +851,7 @@ impl App {
         for &core in &snap.cpu.cores {
             hash.u32(quantize_unit(core));
         }
+        hash.u32(snap.cpu.frequency_mhz);
 
         hash.u64(snap.memory.total);
         hash.u64(snap.memory.used);
@@ -365,14 +869,30 @@ impl App {
             hash.u32(process.pid);
             hash.u32(quantize(process.cpu, 100.0));
             hash.u64(process.memory);
+            hash.u32(process.state as u32);
+            hash.str(&process.name);
         }
 
         hash.u32(quantize(snap.net.rx_rate, 1.0));
         hash.u32(quantize(snap.net.tx_rate, 1.0));
         hash.u32(snap.net.interfaces.len() as u32);
+        for interface in &snap.net.interfaces {
+            hash.str(&interface.name);
+            hash.u64(interface.rx_total);
+            hash.u64(interface.tx_total);
+            hash.u32(quantize(interface.rx_rate, 1.0));
+            hash.u32(quantize(interface.tx_rate, 1.0));
+        }
         hash.u32(quantize_unit(snap.gpu.usage.unwrap_or(0.0)));
         hash.u32(u32::from(snap.gpu.available));
         hash.u64(snap.gpu.vram_used.unwrap_or(0));
+        hash.u64(snap.gpu.vram_total.unwrap_or(0));
+        hash.u32(snap.gpu.temp_c.unwrap_or(0));
+        hash.u32(snap.gpu.freq_mhz.unwrap_or(0));
+        hash.str(&snap.gpu.name);
+
+        // Eased bar labels, colors and filled cells for the visible panels.
+        self.hash_bars(&mut hash);
         hash.u64(self.history.generation());
 
         for panel in Panel::ALL {
@@ -390,6 +910,7 @@ impl App {
             hash.u32(quantize_unit(self.animator.panel(panel)));
         }
         hash.u32(quantize_unit(self.animator.layout()));
+        hash.u32(self.focused.index() as u32);
 
         hash.u32(u32::from(self.menu_open));
         hash.u32(self.menu_index as u32);
@@ -402,11 +923,104 @@ impl App {
 
         hash.finish()
     }
+
+    /// Hashes everything the eased bar widgets actually paint: labels,
+    /// load color bands and filled cells at each panel's current width.
+    fn hash_bars(&self, hash: &mut Fnv) {
+        let values = &self.displayed;
+
+        if self.panels.mode(Panel::Cpu) == Some(Mode::Detail) {
+            let inner = panel_inner(self.rects[Panel::Cpu.index()]);
+            if inner.width > 0 && inner.height > 0 {
+                hash.u32(bars::percent(values.cpu_total));
+                hash.u32(u32::from(bar::level_index(values.cpu_total)));
+
+                let rows = inner.height.saturating_sub(1) as usize;
+                if rows > 0 && !values.cpu_cores.is_empty() {
+                    let count = values.cpu_cores.len().min(rows);
+                    let label_w = cpu::digits(count.saturating_sub(1)).max(2);
+                    let pct_w = if inner.width >= label_w + 1 + 4 { 4 } else { 0 };
+                    let pct_x = inner.width.saturating_sub(pct_w);
+                    let bar_x = label_w + 1;
+                    let bar_width = pct_x.saturating_sub(bar_x);
+                    for row in 0..count {
+                        let value = cpu::row_value(&values.cpu_cores, rows, row);
+                        hash.u32(bars::percent(value));
+                        hash.u32(u32::from(bar::level_index(value)));
+                        hash.u32(u32::from(bars::filled_cells(value, bar_width)));
+                    }
+                }
+            }
+        }
+
+        if self.panels.mode(Panel::Ram) == Some(Mode::Detail) {
+            let inner = panel_inner(self.rects[Panel::Ram.index()]);
+            if inner.width > 0 && inner.height > 0 {
+                let memory = &self.snapshot.memory;
+                let entries = [
+                    ("RAM", memory.used, memory.total, values.ram),
+                    ("SWAP", memory.swap_used, memory.swap_total, values.swap),
+                    ("CACHE", memory.cached, memory.total, values.cached),
+                ];
+                for (index, (name, used, total, value)) in entries.into_iter().enumerate() {
+                    if index as u16 >= inner.height {
+                        break;
+                    }
+                    let label_len = memory::entry_label_len(name, used, total, value);
+                    let width = memory::entry_bar_width(inner.width, label_len);
+                    hash.u32(bars::percent(value));
+                    // Cached is drawn muted rather than by load band.
+                    if name != "CACHE" {
+                        hash.u32(u32::from(bar::level_index(value)));
+                    }
+                    hash.u32(u32::from(bars::filled_cells(value, width)));
+                }
+            }
+        }
+
+        if self.panels.mode(Panel::Gpu) == Some(Mode::Detail) {
+            let inner = panel_inner(self.rects[Panel::Gpu.index()]);
+            if inner.width > 0
+                && inner.height > 0
+                && self.snapshot.gpu.available
+                && self.snapshot.gpu.usage.is_some()
+            {
+                let usage = values.gpu;
+                hash.u32(bars::percent(usage));
+                if inner.height > 1 {
+                    let width = inner.width.saturating_sub(5);
+                    hash.u32(u32::from(bars::filled_cells(usage, width)));
+                }
+            }
+        }
+    }
+}
+
+/// Inner content area returned by `ui::frame::render` for `rect`.
+fn panel_inner(rect: Rect) -> Rect {
+    if rect.width < 3 || rect.height < 3 {
+        return Rect::default();
+    }
+    Rect {
+        x: rect.x + 1,
+        y: rect.y + 1,
+        width: rect.width - 2,
+        height: rect.height - 2,
+    }
 }
 
 /// Converts a `0..=1` value to an 8-bit level.
 fn quantize_unit(value: f32) -> u32 {
     (value.clamp(0.0, 1.0) * 255.0) as u32
+}
+
+fn contains(rect: Rect, x: u16, y: u16) -> bool {
+    rect.width > 0
+        && rect.height > 0
+        && x >= rect.x
+        && x < rect.right()
+        && y >= rect.y
+        && y < rect.bottom()
 }
 
 /// Scales a non-negative value (percent-like values may exceed 1).
@@ -438,6 +1052,11 @@ impl Fnv {
 
     fn u64(&mut self, value: u64) {
         self.bytes(&value.to_le_bytes());
+    }
+
+    fn str(&mut self, value: &str) {
+        self.u32(value.len() as u32);
+        self.bytes(value.as_bytes());
     }
 
     fn finish(self) -> u64 {
@@ -729,5 +1348,347 @@ mod tests {
         let narrow = app.panel_rect(Panel::Cpu);
         assert!(narrow.width < wide.width);
         assert!(narrow.height >= 1);
+    }
+    struct SequenceMetrics {
+        snapshots: Vec<SystemSnapshot>,
+        index: usize,
+    }
+
+    impl Metrics for SequenceMetrics {
+        fn sample(&mut self) -> SystemSnapshot {
+            let snapshot = self.snapshots[self.index.min(self.snapshots.len() - 1)].clone();
+            self.index += 1;
+            snapshot
+        }
+    }
+
+    fn app_with(snapshots: Vec<SystemSnapshot>, config: Config) -> App {
+        let mut app = App::new(
+            Box::new(SequenceMetrics {
+                snapshots,
+                index: 0,
+            }),
+            config,
+        );
+        app.resize(AREA);
+        app
+    }
+
+    fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(code, modifiers)
+    }
+
+    fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    fn click(app: &mut App, x: u16, y: u16) {
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), x, y));
+        app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), x, y));
+    }
+
+    #[test]
+    fn alt_arrows_move_focus_between_visible_panels() {
+        let (mut app, _) = make_app();
+        assert_eq!(app.focused_panel(), Panel::Process);
+        app.handle_key_event(key(KeyCode::Up, KeyModifiers::ALT));
+        assert_eq!(app.focused_panel(), Panel::Cpu);
+        app.handle_key_event(key(KeyCode::Right, KeyModifiers::ALT));
+        assert_eq!(app.focused_panel(), Panel::Ram);
+        app.handle_key_event(key(KeyCode::Down, KeyModifiers::ALT));
+        assert_eq!(app.focused_panel(), Panel::Process);
+        // No panel below the bottom panel keeps focus put.
+        app.handle_key_event(key(KeyCode::Down, KeyModifiers::ALT));
+        assert_eq!(app.focused_panel(), Panel::Process);
+    }
+
+    #[test]
+    fn shift_arrows_resize_the_focused_panel_with_limits() {
+        let (mut app, _) = make_app();
+        app.handle_key_event(key(KeyCode::Up, KeyModifiers::ALT));
+        assert_eq!(app.focused_panel(), Panel::Cpu);
+        let before = app.panel_rect(Panel::Cpu);
+
+        app.handle_key_event(key(KeyCode::Left, KeyModifiers::SHIFT));
+        let narrower = app.panel_rect(Panel::Cpu);
+        assert_eq!(narrower.width, before.width - 1);
+        assert_eq!(narrower.x, before.x);
+
+        // Growing back restores the original width.
+        app.handle_key_event(key(KeyCode::Right, KeyModifiers::SHIFT));
+        assert_eq!(app.panel_rect(Panel::Cpu).width, before.width);
+
+        // Shrinking height works; growing past the neighbour below is blocked.
+        app.handle_key_event(key(KeyCode::Up, KeyModifiers::SHIFT));
+        let shorter = app.panel_rect(Panel::Cpu);
+        assert_eq!(shorter.height, before.height - 1);
+        app.handle_key_event(key(KeyCode::Down, KeyModifiers::SHIFT));
+        assert_eq!(app.panel_rect(Panel::Cpu).height, before.height);
+        app.handle_key_event(key(KeyCode::Down, KeyModifiers::SHIFT));
+        assert_eq!(app.panel_rect(Panel::Cpu).height, before.height);
+        // Never shrinks below the minimum size.
+        for _ in 0..40 {
+            app.handle_key_event(key(KeyCode::Up, KeyModifiers::SHIFT));
+        }
+        assert_eq!(app.panel_rect(Panel::Cpu).height, layout::MIN_HEIGHT);
+    }
+
+    #[test]
+    fn shift_alt_arrows_move_the_focused_panel_and_reset_tiles() {
+        let (mut app, _) = make_app();
+        app.handle_key_event(key(KeyCode::Up, KeyModifiers::ALT));
+        let before = app.panel_rect(Panel::Cpu);
+        // Blocked while the panel fills its tiled cell.
+        app.handle_key_event(key(KeyCode::Right, KeyModifiers::ALT | KeyModifiers::SHIFT));
+        assert_eq!(app.panel_rect(Panel::Cpu), before);
+
+        // Free a row and a column, then shift the panel into the gap.
+        app.handle_key_event(key(KeyCode::Up, KeyModifiers::SHIFT));
+        app.handle_key_event(key(KeyCode::Left, KeyModifiers::SHIFT));
+        app.handle_key_event(key(KeyCode::Down, KeyModifiers::ALT | KeyModifiers::SHIFT));
+        let moved = app.panel_rect(Panel::Cpu);
+        assert_eq!(moved.y, before.y + 1);
+        app.handle_key_event(key(KeyCode::Right, KeyModifiers::ALT | KeyModifiers::SHIFT));
+        let moved = app.panel_rect(Panel::Cpu);
+        assert_eq!(moved.x, before.x + 1);
+
+        // `r` goes back to the automatic tiling.
+        app.handle_key(KeyCode::Char('r'));
+        settle(&mut app);
+        let (fresh, _) = make_app();
+        assert_eq!(app.panel_rect(Panel::Cpu), fresh.panel_rect(Panel::Cpu));
+    }
+
+    #[test]
+    fn x_closes_and_enter_runs_the_focused_action() {
+        let (mut app, _) = make_app();
+        app.handle_key_event(key(KeyCode::Up, KeyModifiers::ALT));
+        assert_eq!(app.focused_panel(), Panel::Cpu);
+        let rect = app.panel_rect(Panel::Cpu);
+        assert_eq!(app.panel_mode(Panel::Cpu), Some(Mode::Detail));
+
+        // Enter toggles detail -> graph in place.
+        app.handle_key(KeyCode::Enter);
+        assert_eq!(app.panel_mode(Panel::Cpu), Some(Mode::Graph));
+        assert_eq!(app.panel_rect(Panel::Cpu), rect);
+
+        app.handle_key(KeyCode::Char('x'));
+        assert_eq!(app.panel_mode(Panel::Cpu), None);
+        assert_ne!(app.focused_panel(), Panel::Cpu);
+    }
+
+    #[test]
+    fn mouse_clicks_buttons_focus_and_drag_panels() {
+        let (mut app, _) = make_app();
+        let cpu = app.panel_rect(Panel::Cpu);
+
+        // Clicking the CPU interior focuses it.
+        click(&mut app, cpu.x + 3, cpu.y + 2);
+        assert_eq!(app.focused_panel(), Panel::Cpu);
+
+        // Clicking the action button toggles detail -> graph.
+        let label = app.action_label(Panel::Cpu).unwrap();
+        let action = crate::ui::frame::action_rect(cpu, label).unwrap();
+        click(&mut app, action.x + 1, action.y);
+        assert_eq!(app.panel_mode(Panel::Cpu), Some(Mode::Graph));
+        assert_eq!(app.panel_rect(Panel::Cpu), cpu);
+
+        // Clicking [X] closes the panel.
+        let rect = app.panel_rect(Panel::Cpu);
+        let close = crate::ui::frame::close_rect(rect).unwrap();
+        click(&mut app, close.x + 1, close.y);
+        assert_eq!(app.panel_mode(Panel::Cpu), None);
+
+        // Dragging RAM's left border right shrinks it.
+        let ram = app.panel_rect(Panel::Ram);
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            ram.x,
+            ram.y + 2,
+        ));
+        assert_eq!(app.focused_panel(), Panel::Ram);
+        app.handle_mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            ram.x + 2,
+            ram.y + 2,
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            ram.x + 2,
+            ram.y + 2,
+        ));
+        let shrunk = app.panel_rect(Panel::Ram);
+        assert_eq!(shrunk.x, ram.x + 2);
+        assert_eq!(shrunk.width, ram.width - 2);
+
+        // Dragging the interior moves the panel when space allows.
+        let before = app.panel_rect(Panel::Ram);
+        // Shrink the height first to open a gap below, then drag down.
+        app.handle_key_event(key(KeyCode::Up, KeyModifiers::SHIFT));
+        let gap = app.panel_rect(Panel::Ram);
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            gap.x + 2,
+            gap.y + 2,
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Drag(MouseButton::Left),
+            gap.x + 2,
+            gap.y + 3,
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            gap.x + 2,
+            gap.y + 3,
+        ));
+        assert_eq!(app.panel_rect(Panel::Ram).y, gap.y + 1);
+        assert_eq!(app.panel_rect(Panel::Ram).x, before.x);
+    }
+
+    #[test]
+    fn bars_ease_to_new_samples_over_the_refresh_interval() {
+        let first = fake_snapshot();
+        let mut second = fake_snapshot();
+        second.cpu.total = 0.9;
+        second.cpu.cores = vec![0.9, 0.9];
+
+        let mut app = app_with(vec![first, second.clone()], config());
+        assert!((app.displayed().cpu_total - 0.5).abs() < 1e-6);
+
+        // 500 ms sample interval: the new snapshot is taken and bars start
+        // gliding from the old values.
+        app.tick(Duration::from_millis(500));
+        assert!(app.displayed().cpu_total <= 0.5001);
+        app.tick(Duration::from_millis(250));
+        let mid = app.displayed().cpu_total;
+        assert!(mid > 0.5 && mid < 0.9, "mid = {mid}");
+        app.tick(Duration::from_millis(250));
+        assert!((app.displayed().cpu_total - 0.9).abs() < 1e-4);
+    }
+
+    #[test]
+    fn faster_refresh_intervals_advance_bars_further() {
+        let first = fake_snapshot();
+        let mut second = fake_snapshot();
+        second.cpu.total = 0.9;
+        second.cpu.cores = vec![0.9, 0.9];
+
+        let mut slow = app_with(
+            vec![first.clone(), second.clone()],
+            Config {
+                interval: Duration::from_millis(1000),
+                ..Config::default()
+            },
+        );
+        let mut fast = app_with(
+            vec![first, second],
+            Config {
+                interval: Duration::from_millis(250),
+                ..Config::default()
+            },
+        );
+        slow.tick(Duration::from_millis(1000));
+        fast.tick(Duration::from_millis(250));
+        slow.tick(Duration::from_millis(100));
+        fast.tick(Duration::from_millis(100));
+        assert!(fast.displayed().cpu_total > slow.displayed().cpu_total);
+        assert!(slow.displayed().cpu_total < 0.9);
+    }
+
+    #[test]
+    fn no_animation_snaps_bars_immediately() {
+        let first = fake_snapshot();
+        let mut second = fake_snapshot();
+        second.cpu.total = 0.9;
+        let mut app = app_with(
+            vec![first, second],
+            Config {
+                animations: false,
+                interval: Duration::from_millis(500),
+                ..Config::default()
+            },
+        );
+        app.tick(Duration::from_millis(500));
+        assert!((app.displayed().cpu_total - 0.9).abs() < 1e-6);
+    }
+
+    #[test]
+    fn signature_tracks_bar_cells_within_one_percent() {
+        let (mut app, _) = make_app();
+        let cpu = app.panel_rect(Panel::Cpu);
+        let inner_width = cpu.width - 2;
+        let rows = (cpu.height - 2).saturating_sub(1) as usize;
+        let count = app.displayed.cpu_cores.len().min(rows);
+        let label_w = crate::ui::cpu::digits(count.saturating_sub(1)).max(2);
+        let pct_w = if inner_width >= label_w + 1 + 4 { 4 } else { 0 };
+        let pct_x = inner_width.saturating_sub(pct_w);
+        let bar_x = label_w + 1;
+        let width = pct_x.saturating_sub(bar_x);
+        assert!(width > 0, "test panel should draw core bars");
+
+        // Find two values inside one displayed percent whose filled cell
+        // count differs, so only the bar pixels actually change.
+        let pair = (1..10_000).find_map(|step| {
+            let a = step as f32 / 10_000.0;
+            let b = (step + 1) as f32 / 10_000.0;
+            (crate::bars::percent(a) == crate::bars::percent(b)
+                && crate::ui::bar::level_index(a) == crate::ui::bar::level_index(b)
+                && crate::bars::filled_cells(a, width) != crate::bars::filled_cells(b, width))
+            .then_some((a, b))
+        });
+        let (a, b) = pair.expect("a bar boundary should fall inside a percent");
+
+        app.displayed.cpu_cores[0] = a;
+        let first = app.frame_signature();
+        app.displayed.cpu_cores[0] = b;
+        let second = app.frame_signature();
+        assert_ne!(
+            first, second,
+            "a bar cell moving within one percent must dirty the frame"
+        );
+    }
+
+    #[test]
+    fn signature_covers_previously_missed_visible_fields() {
+        let baseline = fake_snapshot();
+        let mut renamed = baseline.clone();
+        renamed.processes[0].name = "renamed".to_string();
+        let mut faster = baseline.clone();
+        faster.cpu.frequency_mhz = 3600;
+        let mut netted = baseline.clone();
+        netted.net.interfaces = vec![crate::metrics::NetInterface {
+            name: "eth9".to_string(),
+            rx_rate: 10.0,
+            ..Default::default()
+        }];
+
+        let sig = |snapshot: SystemSnapshot| {
+            let app = app_with(vec![snapshot], config());
+            app.frame_signature()
+        };
+        let base = sig(baseline);
+        assert_ne!(base, sig(renamed));
+        assert_ne!(base, sig(faster));
+        assert_ne!(base, sig(netted));
+    }
+
+    #[test]
+    fn manual_layout_survives_a_terminal_resize() {
+        let (mut app, _) = make_app();
+        app.handle_key_event(key(KeyCode::Up, KeyModifiers::ALT));
+        app.handle_key_event(key(KeyCode::Up, KeyModifiers::SHIFT));
+        app.handle_key_event(key(KeyCode::Up, KeyModifiers::SHIFT));
+        let before = app.panel_rect(Panel::Cpu);
+        assert_eq!(before.height, 12);
+        app.resize(Rect::new(0, 0, 60, 20));
+        let after = app.panel_rect(Panel::Cpu);
+        assert!(after.height < before.height);
+        assert!(after.width <= 60);
+        assert!(after.y + after.height <= 20);
     }
 }

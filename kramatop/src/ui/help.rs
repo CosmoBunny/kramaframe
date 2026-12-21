@@ -8,22 +8,29 @@ use ratatui::widgets::{Block, Borders, Clear};
 use crate::theme::{Theme, blend};
 
 /// Fully-open panel size; the animation grows toward it.
-const TARGET_WIDTH: u16 = 40;
-const TARGET_HEIGHT: u16 = 13;
+const TARGET_WIDTH: u16 = 48;
 
-/// Key hints, already padded so no per-frame formatting is needed.
-const KEYS: [(&str, &str); 10] = [
-    ("m      ", "menu"),
-    ("0      ", "process table"),
-    ("1 / 5  ", "networking / graph"),
-    ("2 / 6  ", "gpu / graph"),
-    ("3 / 7  ", "cpu / graph"),
-    ("4 / 8  ", "ram / graph"),
-    ("- / +  ", "refresh interval"),
-    ("g      ", "graph style"),
-    ("t      ", "theme"),
-    ("q      ", "quit"),
+/// Key hints, padded so the description column lines up.
+const KEYS: [(&str, &str); 16] = [
+    ("m               ", "menu"),
+    ("0               ", "process table"),
+    ("1 / 5           ", "networking / graph"),
+    ("2 / 6           ", "gpu / graph"),
+    ("3 / 7           ", "cpu / graph"),
+    ("4 / 8           ", "ram / graph"),
+    ("- / +           ", "refresh interval"),
+    ("g               ", "graph style"),
+    ("t               ", "theme"),
+    ("q               ", "quit"),
+    ("alt+arrows      ", "focus panel"),
+    ("shift+arrows    ", "resize focused panel"),
+    ("shift+alt+arrows ", "move focused panel"),
+    ("x / enter       ", "close / action"),
+    ("r               ", "reset layout"),
+    ("mouse           ", "drag edge to resize, body to move"),
 ];
+
+const TARGET_HEIGHT: u16 = KEYS.len() as u16 + 3;
 
 /// Draws the help panel at `progress` (0 hidden, 1 open): it fades in from the
 /// theme background and grows from a single row to its full size.
@@ -134,5 +141,7 @@ mod tests {
             .collect();
         assert!(text.contains("quit"));
         assert!(text.contains("networking / graph"));
+        assert!(text.contains("focus panel"));
+        assert!(text.contains("resize focused panel"));
     }
 }

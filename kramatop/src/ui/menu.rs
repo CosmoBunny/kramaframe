@@ -121,7 +121,7 @@ fn draw(
     let entry_rows = inner.height.saturating_sub(3).min(MENU_ENTRIES as u16);
     let accent = faded(theme.accent);
     let selected_style = Style::default().fg(theme.background).bg(accent);
-    for index in 0..entry_rows as usize {
+    for (index, label) in LABELS.iter().enumerate().take(entry_rows as usize) {
         let y = inner.y + index as u16;
 
         // Fill the whole row first so the selection reads as a block.
@@ -134,7 +134,7 @@ fn draw(
             row,
             " {marker} {index}  {label}",
             marker = marker(panels, index),
-            label = LABELS[index],
+            label = label,
         );
         let style = if index == selected {
             selected_style

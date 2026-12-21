@@ -10,13 +10,13 @@ use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
-use ratatui::text::Span;
-use ratatui::widgets::Block;
 
 use crate::app::App;
 use crate::fmt::SmallStr;
 use crate::history::{History, Series};
+use crate::layout::Panel;
 use crate::theme::{Theme, blend};
+use crate::ui::frame;
 use crate::ui::graph::{self, Line};
 
 /// Most per-core lines drawn in the CPU graph.
@@ -37,10 +37,19 @@ pub enum GraphKind {
 impl GraphKind {
     pub fn title(self) -> &'static str {
         match self {
-            GraphKind::Net => " NET GRAPH ",
-            GraphKind::Gpu => " GPU GRAPH ",
-            GraphKind::Cpu => " CPU GRAPH ",
-            GraphKind::Ram => " RAM GRAPH ",
+            GraphKind::Net => "NET GRAPH",
+            GraphKind::Gpu => "GPU GRAPH",
+            GraphKind::Cpu => "CPU GRAPH",
+            GraphKind::Ram => "RAM GRAPH",
+        }
+    }
+
+    fn panel(self) -> Panel {
+        match self {
+            GraphKind::Net => Panel::Net,
+            GraphKind::Gpu => Panel::Gpu,
+            GraphKind::Cpu => Panel::Cpu,
+            GraphKind::Ram => Panel::Ram,
         }
     }
 }
@@ -50,21 +59,22 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme, kind: GraphKi
         return;
     }
 
-    let block = Block::bordered()
-        .border_style(Style::default().fg(theme.dim))
-        .title(Span::styled(
-            kind.title(),
-            Style::default().fg(theme.accent),
-        ));
-    let inner = block.inner(area);
-    f.render_widget(block, area);
+    let panel = kind.panel();
+    let buf = f.buffer_mut();
+    let inner = frame::render(
+        buf,
+        area,
+        kind.title(),
+        app.focused_panel() == panel,
+        app.action_label(panel),
+        theme,
+    );
     if inner.width == 0 || inner.height == 0 {
         return;
     }
 
     let history = app.history();
     let style = app.graph_style();
-    let buf = f.buffer_mut();
 
     match kind {
         GraphKind::Cpu => {

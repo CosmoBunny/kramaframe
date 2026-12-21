@@ -1,22 +1,25 @@
 //! RAM and swap bars.
 
+use core::fmt;
+
+use super::bar;
+use crate::app::App;
+use crate::fmt::SmallStr;
+use crate::layout::Panel;
+use crate::theme::Theme;
+use crate::ui::frame;
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
-use ratatui::widgets::{Block, Borders};
-
-use super::bar;
-use crate::app::App;
-use crate::theme::Theme;
 
 /// Binary unit suffixes, from bytes to gibibytes.
 const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
 
-/// Formats a byte count with binary units: `1024` -> `1.0 KiB`.
-pub(crate) fn human_bytes(bytes: u64) -> String {
+/// Writes a byte count with binary units: `1024` -> `1.0 KiB`.
+pub(crate) fn write_human_bytes<W: fmt::Write>(out: &mut W, bytes: u64) -> fmt::Result {
     if bytes < 1024 {
-        return format!("{bytes} B");
+        return write!(out, "{bytes} B");
     }
 
     let mut value = bytes as f64;
@@ -25,16 +28,50 @@ pub(crate) fn human_bytes(bytes: u64) -> String {
         value /= 1024.0;
         unit += 1;
     }
-    format!("{:.1} {}", value, UNITS[unit])
+    write!(out, "{value:.1} {}", UNITS[unit])
 }
 
-/// Fill ratio, treating a zero total as empty instead of dividing by it.
-fn ratio(used: u64, total: u64) -> f32 {
-    if total == 0 {
-        0.0
-    } else {
-        (used as f64 / total as f64).clamp(0.0, 1.0) as f32
+/// Formats a byte count with binary units: `1024` -> `1.0 KiB`.
+pub(crate) fn human_bytes(bytes: u64) -> String {
+    let mut out = String::new();
+    let _ = write_human_bytes(&mut out, bytes);
+    out
+}
+
+/// Writes the label of one RAM/swap/cache bar with an eased percentage.
+fn write_entry_label<W: fmt::Write>(
+    out: &mut W,
+    name: &str,
+    used: u64,
+    total: u64,
+    value: f32,
+) -> fmt::Result {
+    out.write_str(name)?;
+    out.write_str(" ")?;
+    write_human_bytes(out, used)?;
+    out.write_str(" / ")?;
+    write_human_bytes(out, total)?;
+    write!(out, " ({}%)", crate::bars::percent(value))
+}
+
+/// Display width of an entry label, used by the frame signature.
+pub(crate) fn entry_label_len(name: &str, used: u64, total: u64, value: f32) -> usize {
+    struct Counter(usize);
+    impl fmt::Write for Counter {
+        fn write_str(&mut self, s: &str) -> fmt::Result {
+            self.0 += s.chars().count();
+            Ok(())
+        }
     }
+    let mut counter = Counter(0);
+    let _ = write_entry_label(&mut counter, name, used, total, value);
+    counter.0
+}
+
+/// Cells left for the bar on the label row of an entry of `area_width`.
+pub(crate) fn entry_bar_width(area_width: u16, label_len: usize) -> u16 {
+    let used = label_len.min(area_width as usize) as u16;
+    area_width.saturating_sub(used.saturating_add(1))
 }
 
 /// Writes `text` at `(x, y)`, clipped to `right`, and returns the next column.
@@ -84,41 +121,39 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
     }
 
     let memory = app.snapshot().memory;
+    let values = app.displayed();
+    let buf = f.buffer_mut();
 
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.dim))
-        .title(" RAM ")
-        .title_style(Style::default().fg(theme.accent));
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-
+    let inner = frame::render(
+        buf,
+        area,
+        "RAM",
+        app.focused_panel() == Panel::Ram,
+        app.action_label(Panel::Ram),
+        theme,
+    );
     if inner.width == 0 || inner.height == 0 {
         return;
     }
 
-    let ram = ratio(memory.used, memory.total);
-    let ram_label = format!(
-        "RAM {} / {} ({:.0}%)",
-        human_bytes(memory.used),
-        human_bytes(memory.total),
-        ram * 100.0
+    let ram = values.ram;
+    let mut ram_label = SmallStr::<64>::new();
+    let _ = write_entry_label(&mut ram_label, "RAM", memory.used, memory.total, ram);
+    let swap = values.swap;
+    let mut swap_label = SmallStr::<64>::new();
+    let _ = write_entry_label(
+        &mut swap_label,
+        "SWAP",
+        memory.swap_used,
+        memory.swap_total,
+        swap,
     );
-    let swap = ratio(memory.swap_used, memory.swap_total);
-    let swap_label = format!(
-        "SWAP {} / {} ({:.0}%)",
-        human_bytes(memory.swap_used),
-        human_bytes(memory.swap_total),
-        swap * 100.0
-    );
-
-    let buf = f.buffer_mut();
 
     // One row per metric; any extra height stays free for the process table.
     draw_entry(
         buf,
         Rect { height: 1, ..inner },
-        &ram_label,
+        ram_label.as_str(),
         ram,
         bar::level_color(ram, theme),
         theme,
@@ -131,19 +166,21 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
                 height: 1,
                 ..inner
             },
-            &swap_label,
+            swap_label.as_str(),
             swap,
             bar::level_color(swap, theme),
             theme,
         );
     }
     if inner.height > 2 {
-        let cached = ratio(memory.cached, memory.total);
-        let cached_label = format!(
-            "CACHE {} / {} ({:.0}%)",
-            human_bytes(memory.cached),
-            human_bytes(memory.total),
-            cached * 100.0
+        let cached = values.cached;
+        let mut cached_label = SmallStr::<64>::new();
+        let _ = write_entry_label(
+            &mut cached_label,
+            "CACHE",
+            memory.cached,
+            memory.total,
+            cached,
         );
         draw_entry(
             buf,
@@ -152,7 +189,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
                 height: 1,
                 ..inner
             },
-            &cached_label,
+            cached_label.as_str(),
             cached,
             theme.dim,
             theme,

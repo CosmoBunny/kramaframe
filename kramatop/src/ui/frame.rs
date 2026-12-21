@@ -1,0 +1,276 @@
+//! Panel chrome: bordered boxes with a focus marker, title, close button and
+//! a contextual action button.
+//!
+//! ```text
+//! █ Title ──────────────[X]─┐
+//! │                         │
+//! └─────────────────[action]┘
+//! ```
+
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::Style;
+
+use crate::theme::Theme;
+
+/// Width of the `[X]` close button.
+const CLOSE_WIDTH: u16 = 3;
+
+/// Draws the panel frame over `rect`, clearing everything inside it first.
+/// Returns the inner content area (empty when the panel is too small).
+pub fn render(
+    buf: &mut Buffer,
+    rect: Rect,
+    title: &str,
+    focused: bool,
+    action: Option<&str>,
+    theme: &Theme,
+) -> Rect {
+    let rect = rect.intersection(buf.area);
+    if rect.width == 0 || rect.height == 0 {
+        return Rect::default();
+    }
+
+    // Wipe the whole footprint so content from a previous frame or an
+    // overlapping panel can never bleed through.
+    for y in rect.y..rect.bottom() {
+        for x in rect.x..rect.right() {
+            buf[(x, y)].reset();
+        }
+    }
+
+    let border_color = if focused { theme.accent } else { theme.dim };
+    let border = Style::default().fg(border_color);
+    let title_style = Style::default().fg(theme.accent);
+
+    let right = rect.right();
+    let bottom = rect.bottom();
+    let close = close_rect(rect).filter(|_| rect.height >= 2);
+    let action_rect =
+        action.and_then(|label| action_rect(rect, label).filter(|_| rect.height >= 2));
+
+    // Top border with title and close button.
+    let top_end = match close {
+        Some(close) => close.x,
+        None => right.saturating_sub(1),
+    };
+    if rect.width >= 2 {
+        for x in (rect.x + 1)..top_end {
+            put(buf, x, rect.y, "─", border);
+        }
+    }
+    let marker = if focused { "█" } else { "┌" };
+    put(
+        buf,
+        rect.x,
+        rect.y,
+        marker,
+        Style::default().fg(if focused { theme.accent } else { theme.dim }),
+    );
+    put(buf, right - 1, rect.y, "┐", border);
+
+    // Title starts one cell in from the marker and is clipped before the
+    // close button, leaving a gap before it when there is room.
+    let title_x = rect.x.saturating_add(2);
+    let title_end = match close {
+        Some(close) => close.x.saturating_sub(1),
+        None => right.saturating_sub(1),
+    };
+    if title_x < title_end && !title.is_empty() {
+        let max = title_end - title_x;
+        let clipped = clip(title, max as usize);
+        // One space between the marker and the title, and after it.
+        put(buf, rect.x + 1, rect.y, " ", border);
+        put(buf, title_x, rect.y, clipped, title_style);
+        let used = clipped.chars().count() as u16;
+        let after = title_x + used;
+        if after < title_end {
+            put(buf, after, rect.y, " ", border);
+        }
+    }
+
+    if let Some(close) = close {
+        put(buf, close.x, close.y, "[", border);
+        put(
+            buf,
+            close.x + 1,
+            close.y,
+            "X",
+            Style::default().fg(if focused { theme.accent } else { theme.dim }),
+        );
+        put(buf, close.x + 2, close.y, "]", border);
+        // The little dash between [X] and the corner.
+        put(buf, right - 2, rect.y, "─", border);
+    }
+
+    // Side borders and bottom border.
+    if rect.height >= 2 {
+        for y in (rect.y + 1)..bottom.saturating_sub(1) {
+            put(buf, rect.x, y, "│", border);
+            if rect.width >= 2 {
+                put(buf, right - 1, y, "│", border);
+            }
+        }
+    }
+
+    let bottom_end = match action_rect {
+        Some(button) => button.x,
+        None => right.saturating_sub(1),
+    };
+    put(buf, rect.x, bottom.saturating_sub(1), "└", border);
+    for x in (rect.x + 1)..bottom_end {
+        put(buf, x, bottom.saturating_sub(1), "─", border);
+    }
+    put(buf, right - 1, bottom.saturating_sub(1), "┘", border);
+    if let (Some(button), Some(label)) = (action_rect, action) {
+        let text = format!("[{label}]");
+        for (index, ch) in text.chars().enumerate() {
+            let color = if focused { theme.accent } else { theme.dim };
+            put(
+                buf,
+                button.x + index as u16,
+                button.y,
+                &ch.to_string(),
+                Style::default().fg(color),
+            );
+        }
+    }
+
+    if rect.width < 3 || rect.height < 3 {
+        return Rect::default();
+    }
+    Rect {
+        x: rect.x + 1,
+        y: rect.y + 1,
+        width: rect.width - 2,
+        height: rect.height - 2,
+    }
+}
+
+/// Hit area of the `[X]` close button, when it is drawn.
+pub fn close_rect(rect: Rect) -> Option<Rect> {
+    if rect.width < 9 || rect.height < 2 {
+        return None;
+    }
+    Some(Rect {
+        x: rect.right() - 5,
+        y: rect.y,
+        width: CLOSE_WIDTH,
+        height: 1,
+    })
+}
+
+/// Hit area of the `[label]` action button, when it is drawn.
+pub fn action_rect(rect: Rect, label: &str) -> Option<Rect> {
+    let width = label.chars().count() as u16 + 2;
+    if rect.width < width + 4 || rect.height < 2 {
+        return None;
+    }
+    Some(Rect {
+        x: rect.right() - 1 - width,
+        y: rect.bottom() - 1,
+        width,
+        height: 1,
+    })
+}
+
+/// Writes one single-width glyph, clipped to the buffer.
+fn put(buf: &mut Buffer, x: u16, y: u16, text: &str, style: Style) {
+    if x >= buf.area.right() || y >= buf.area.bottom() {
+        return;
+    }
+    buf.set_string(x, y, text, style);
+}
+
+/// Cuts `text` to at most `width` display characters.
+fn clip(text: &str, width: usize) -> &str {
+    match text.char_indices().nth(width) {
+        Some((index, _)) => &text[..index],
+        None => text,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::THEMES;
+
+    fn paint(rect: Rect, focused: bool, action: Option<&str>) -> Buffer {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 30, 8));
+        // Paint junk first to prove the frame clears its footprint.
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                buf[(x, y)].set_symbol("x");
+            }
+        }
+        render(&mut buf, rect, "Title", focused, action, &THEMES[0]);
+        buf
+    }
+
+    fn row(buf: &Buffer, y: u16) -> String {
+        (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect()
+    }
+
+    #[test]
+    fn draws_title_close_and_action() {
+        let buf = paint(Rect::new(0, 0, 30, 6), true, Some("graph"));
+        let top = row(&buf, 0);
+        assert!(top.starts_with("█ Title "), "{top}");
+        assert!(top.ends_with("[X]─┐"), "{top}");
+        let bottom = row(&buf, 5);
+        assert!(bottom.starts_with('└'), "{bottom}");
+        assert!(bottom.ends_with("[graph]┘"), "{bottom}");
+        assert!(row(&buf, 1).starts_with('│'));
+    }
+
+    #[test]
+    fn unfocused_uses_plain_corner() {
+        let buf = paint(Rect::new(0, 0, 20, 4), false, None);
+        assert!(row(&buf, 0).starts_with("┌ Title"));
+        assert!(row(&buf, 3).starts_with("└"));
+        assert!(!row(&buf, 0).contains('█'));
+    }
+
+    #[test]
+    fn narrow_panel_omits_buttons() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 7, 3));
+        let inner = render(
+            &mut buf,
+            Rect::new(0, 0, 7, 3),
+            "Title",
+            true,
+            Some("graph"),
+            &THEMES[0],
+        );
+        let row0 = row(&buf, 0);
+        assert!(!row0.contains("Title"));
+        assert!(!row0.contains('X'));
+        assert_eq!(inner, Rect::new(1, 1, 5, 1));
+        assert!(close_rect(Rect::new(0, 0, 7, 3)).is_none());
+        assert!(action_rect(Rect::new(0, 0, 7, 3), "graph").is_none());
+    }
+
+    #[test]
+    fn clears_outside_and_inside_footprint() {
+        let buf = paint(Rect::new(2, 1, 12, 4), false, None);
+        // Outside the rect the junk remains.
+        assert_eq!(buf[(0, 0)].symbol(), "x");
+        // Inside is cleared to spaces except the border.
+        assert_eq!(buf[(3, 2)].symbol(), " ");
+    }
+
+    #[test]
+    fn tiny_areas_do_not_panic() {
+        for (w, h) in [(0, 0), (1, 1), (2, 2), (5, 3), (10, 1)] {
+            let mut buf = Buffer::empty(Rect::new(0, 0, 20, 8));
+            render(
+                &mut buf,
+                Rect::new(0, 0, w, h),
+                "T",
+                true,
+                Some("action"),
+                &THEMES[0],
+            );
+        }
+    }
+}

@@ -1,30 +1,16 @@
 //! Per-core CPU gauges.
 
+use super::bar;
+use crate::app::App;
+use crate::bars::{self, BarValues};
+use crate::layout::Panel;
+use crate::metrics::SystemSnapshot;
+use crate::theme::Theme;
+use crate::ui::frame;
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
-use ratatui::text::Span;
-use ratatui::widgets::{Block, Widget};
-
-use super::bar;
-use crate::app::App;
-use crate::metrics::SystemSnapshot;
-use crate::theme::Theme;
-
-/// Clamps to `0..=1`, mapping NaN and infinities to zero.
-fn sanitize(value: f32) -> f32 {
-    if value.is_finite() {
-        value.clamp(0.0, 1.0)
-    } else {
-        0.0
-    }
-}
-
-/// Percentage in `0..=100`, rounded for display.
-fn percent(value: f32) -> u32 {
-    (sanitize(value) * 100.0).round() as u32
-}
 
 fn format_freq(mhz: u32) -> String {
     if mhz >= 1_000 {
@@ -35,7 +21,7 @@ fn format_freq(mhz: u32) -> String {
 }
 
 /// Number of decimal digits in `n` (at least one).
-fn digits(n: usize) -> u16 {
+pub(crate) fn digits(n: usize) -> u16 {
     let mut n = n;
     let mut d = 1;
     while n >= 10 {
@@ -46,18 +32,18 @@ fn digits(n: usize) -> u16 {
 }
 
 /// Value shown on aggregated row `row` when there are more cores than rows.
-fn row_value(cores: &[f32], rows: usize, row: usize) -> f32 {
+pub(crate) fn row_value(cores: &[f32], rows: usize, row: usize) -> f32 {
     let n = cores.len();
     if rows == 0 || row >= rows || n == 0 {
         return 0.0;
     }
     if n <= rows {
-        return sanitize(cores[row]);
+        return bars::sanitize(cores[row]);
     }
     let start = row * n / rows;
     let end = ((row + 1) * n / rows).max(start + 1).min(n);
     let sum: f32 = cores[start..end].iter().copied().sum();
-    sanitize(sum / (end - start) as f32)
+    bars::sanitize(sum / (end - start) as f32)
 }
 
 /// Writes `text` at `(x, y)`, clipped to `right`, and returns the next column.
@@ -75,20 +61,31 @@ fn put(buf: &mut Buffer, x: u16, y: u16, right: u16, text: &str, style: Style) -
 }
 
 pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
-    draw(f.buffer_mut(), area, app.snapshot(), theme);
+    draw(
+        f.buffer_mut(),
+        area,
+        app.snapshot(),
+        app.displayed(),
+        app.focused_panel() == Panel::Cpu,
+        app.action_label(Panel::Cpu),
+        theme,
+    );
 }
 
-fn draw(buf: &mut Buffer, area: Rect, snapshot: &SystemSnapshot, theme: &Theme) {
+fn draw(
+    buf: &mut Buffer,
+    area: Rect,
+    snapshot: &SystemSnapshot,
+    values: &BarValues,
+    focused: bool,
+    action: Option<&str>,
+    theme: &Theme,
+) {
     if area.width == 0 || area.height == 0 {
         return;
     }
 
-    let block = Block::bordered()
-        .border_style(Style::default().fg(theme.dim))
-        .title(Span::styled(" CPU ", Style::default().fg(theme.accent)));
-    let inner = block.inner(area);
-    block.render(area, buf);
-
+    let inner = frame::render(buf, area, "CPU", focused, action, theme);
     if inner.width == 0 || inner.height == 0 {
         return;
     }
@@ -99,14 +96,14 @@ fn draw(buf: &mut Buffer, area: Rect, snapshot: &SystemSnapshot, theme: &Theme) 
     let y = inner.y;
     let right = inner.right();
     let mut x = put(buf, inner.x, y, right, "total ", dim);
-    let total = format!("{:>3}%", percent(snapshot.cpu.total));
+    let total = format!("{:>3}%", bars::percent(values.cpu_total));
     x = put(
         buf,
         x,
         y,
         right,
         &total,
-        Style::default().fg(bar::level_color(snapshot.cpu.total, theme)),
+        Style::default().fg(bar::level_color(values.cpu_total, theme)),
     );
     if snapshot.cpu.frequency_mhz > 0 {
         let freq = format_freq(snapshot.cpu.frequency_mhz);
@@ -122,7 +119,7 @@ fn draw(buf: &mut Buffer, area: Rect, snapshot: &SystemSnapshot, theme: &Theme) 
 
     // One row per core, aggregating neighbouring cores when rows run out.
     let rows = inner.height.saturating_sub(1) as usize;
-    let cores = &snapshot.cpu.cores;
+    let cores = &values.cpu_cores;
     if rows == 0 || cores.is_empty() {
         return;
     }
@@ -145,7 +142,7 @@ fn draw(buf: &mut Buffer, area: Rect, snapshot: &SystemSnapshot, theme: &Theme) 
             bar::draw_bar(buf, bar_x, y, pct_x - bar_x, value, color, theme.dim);
         }
         if pct_w > 0 {
-            let pct = format!("{:>3}%", percent(value));
+            let pct = format!("{:>3}%", bars::percent(value));
             put(buf, pct_x, y, right, &pct, Style::default().fg(color));
         }
     }
@@ -174,7 +171,16 @@ mod tests {
         terminal
             .draw(|f| {
                 let area = f.area();
-                draw(f.buffer_mut(), area, snapshot, &THEMES[0])
+                let values = BarValues::from_snapshot(snapshot);
+                draw(
+                    f.buffer_mut(),
+                    area,
+                    snapshot,
+                    &values,
+                    false,
+                    None,
+                    &THEMES[0],
+                )
             })
             .unwrap();
         text(terminal.backend().buffer())

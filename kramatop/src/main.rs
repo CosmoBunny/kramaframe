@@ -2,6 +2,7 @@
 
 mod animator;
 mod app;
+mod bars;
 mod config;
 mod fmt;
 mod history;
@@ -15,7 +16,9 @@ use std::time::{Duration, Instant};
 use clap::Parser;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
-use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use ratatui::crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind,
+};
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -61,12 +64,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     enable_raw_mode()?;
     let mut stdout = std::io::stdout();
-    execute!(stdout, EnterAlternateScreen)?;
+    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
 
     let result = run(&mut terminal, app);
 
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+    execute!(
+        terminal.backend_mut(),
+        LeaveAlternateScreen,
+        DisableMouseCapture
+    )?;
     disable_raw_mode()?;
     ratatui::restore();
 
@@ -137,6 +144,10 @@ fn handle_event(app: &mut App, event: Event) -> bool {
         }
         Event::Resize(width, height) => {
             app.resize(Rect::new(0, 0, width, height));
+            true
+        }
+        Event::Mouse(mouse) => {
+            app.handle_mouse(mouse);
             true
         }
         _ => false,

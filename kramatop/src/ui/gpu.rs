@@ -4,27 +4,14 @@ use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
-use ratatui::text::Span;
-use ratatui::widgets::{Block, Widget};
 
 use crate::app::App;
+use crate::bars;
+use crate::layout::Panel;
 use crate::metrics::GpuSnapshot;
 use crate::theme::Theme;
+use crate::ui::frame;
 use crate::ui::memory::human_bytes;
-
-/// Clamps to `0..=1`, mapping NaN and infinities to zero.
-fn sanitize(value: f32) -> f32 {
-    if value.is_finite() {
-        value.clamp(0.0, 1.0)
-    } else {
-        0.0
-    }
-}
-
-/// Percentage in `0..=100`, rounded for display.
-fn percent(value: f32) -> u32 {
-    (sanitize(value) * 100.0).round() as u32
-}
 
 /// Writes `text` at `(x, y)`, clipped to `right`, and returns the next column.
 fn put(buf: &mut Buffer, x: u16, y: u16, right: u16, text: &str, style: Style) -> u16 {
@@ -45,7 +32,7 @@ fn draw_bar(buf: &mut Buffer, x: u16, y: u16, width: u16, value: f32, color: Col
     if width == 0 {
         return;
     }
-    let filled = (sanitize(value) * width as f32).round() as u16;
+    let filled = bars::filled_cells(value, width);
     for i in 0..width {
         let cell = &mut buf[(x + i, y)];
         if i < filled {
@@ -59,24 +46,33 @@ fn draw_bar(buf: &mut Buffer, x: u16, y: u16, width: u16, value: f32, color: Col
 }
 
 pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
-    draw(f.buffer_mut(), area, &app.snapshot().gpu, theme);
+    draw(
+        f.buffer_mut(),
+        area,
+        &app.snapshot().gpu,
+        app.displayed().gpu,
+        app.focused_panel() == Panel::Gpu,
+        app.action_label(Panel::Gpu),
+        theme,
+    );
 }
 
-fn draw(buf: &mut Buffer, area: Rect, gpu: &GpuSnapshot, theme: &Theme) {
-    // Block indexes the buffer directly, so never hand it an out-of-bounds area.
+fn draw(
+    buf: &mut Buffer,
+    area: Rect,
+    gpu: &GpuSnapshot,
+    displayed_usage: f32,
+    focused: bool,
+    action: Option<&str>,
+    theme: &Theme,
+) {
+    // Never hand the frame an out-of-bounds area.
     let area = area.intersection(buf.area);
     if area.width == 0 || area.height == 0 {
         return;
     }
 
-    let block = Block::bordered()
-        .border_style(Style::default().fg(theme.dim))
-        .title(Span::styled(" GPU ", Style::default().fg(theme.accent)));
-    let inner = block.inner(area);
-    block.render(area, buf);
-
-    // Direct buffer writes below bypass the widget, so stay inside the buffer.
-    let inner = inner.intersection(buf.area);
+    let inner = frame::render(buf, area, "GPU", focused, action, theme);
     if inner.width == 0 || inner.height == 0 {
         return;
     }
@@ -103,35 +99,34 @@ fn draw(buf: &mut Buffer, area: Rect, gpu: &GpuSnapshot, theme: &Theme) {
     y += 1;
 
     // Usage bar with the percentage right-aligned.
-    if y < inner.bottom() {
-        if let Some(usage) = gpu.usage {
-            let pct = format!("{:>3}%", percent(usage));
-            let pct_x = right.saturating_sub(pct.chars().count() as u16);
-            put(buf, pct_x, y, right, &pct, secondary);
-            let bar_x = inner.x;
-            let bar_right = pct_x.saturating_sub(1);
-            if bar_right > bar_x {
-                draw_bar(
-                    buf,
-                    bar_x,
-                    y,
-                    bar_right - bar_x,
-                    usage,
-                    theme.accent,
-                    theme.dim,
-                );
-            }
-            y += 1;
+    if y < inner.bottom() && gpu.usage.is_some() {
+        let usage = displayed_usage;
+        let pct = format!("{:>3}%", bars::percent(usage));
+        let pct_x = right.saturating_sub(pct.chars().count() as u16);
+        put(buf, pct_x, y, right, &pct, secondary);
+        let bar_x = inner.x;
+        let bar_right = pct_x.saturating_sub(1);
+        if bar_right > bar_x {
+            draw_bar(
+                buf,
+                bar_x,
+                y,
+                bar_right - bar_x,
+                usage,
+                theme.accent,
+                theme.dim,
+            );
         }
+        y += 1;
     }
 
     // VRAM used / total.
-    if y < inner.bottom() {
-        if let (Some(used), Some(total)) = (gpu.vram_used, gpu.vram_total) {
-            let text = format!("VRAM {} / {}", human_bytes(used), human_bytes(total));
-            put(buf, inner.x, y, right, &text, secondary);
-            y += 1;
-        }
+    if y < inner.bottom()
+        && let (Some(used), Some(total)) = (gpu.vram_used, gpu.vram_total)
+    {
+        let text = format!("VRAM {} / {}", human_bytes(used), human_bytes(total));
+        put(buf, inner.x, y, right, &text, secondary);
+        y += 1;
     }
 
     // Temperature and frequency share the last line, each omitted when absent.

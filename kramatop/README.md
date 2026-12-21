@@ -41,19 +41,36 @@ cargo build --release -p kramatop
 | `h`, `?` | Toggle help. |
 | `t` | Cycle theme. |
 | `g` | Cycle graph style (braille, eighths, quadrants, legacy). |
+| `Alt`+arrows | Move focus to the nearest panel in that direction. |
+| `Shift`+arrows | Resize the focused panel (one cell per press). |
+| `Shift+Alt`+arrows | Move the focused panel one cell. |
+| `x` | Close the focused panel. |
+| `Enter` | Run the focused panel's action (detail/graph toggle, or menu for processes). |
+| `r` | Reset a manual arrangement back to automatic tiling. |
+| Mouse | Click to focus, click `[X]` to close, click `[action]` to toggle, drag edges/corners to resize, drag inside to move. |
 | `q`, `Ctrl-C` | Quit. |
 | `↑`/`↓`, `Enter` | Navigate and toggle inside the menu. |
 
 Panels tile into an adaptive grid (1 = full width, 2 = side by side,
 3 = two on top and one below, 4 = 2x2) and reflow with an animated
-shrink/grow when one is toggled.
+shrink/grow when one is toggled. The first resize or move switches to a
+free-form arrangement where boxes stay inside the terminal and cannot overlap
+their neighbours; the focused panel is marked with `█` and an accent border.
+Each panel box carries its title, an `[X]` close button top-right and a
+contextual `[action]` button bottom-right.
+
+CPU, RAM/swap/cache and GPU bars ease from the previous sample to the new one
+over one refresh interval, so their transition speed follows `-`/`+`
+(100 ms to 5 s). Bar labels are eased from the same values so numbers and bars
+stay in sync.
 
 ## How it stays light
 
 - **procfs sampling** – metrics are read straight from `/proc` on an interval, with no daemon or background collector.
 - **Dirty-frame skipping** – frames are only redrawn when something actually changed.
 - **Allocation-free rendering** – the hot render path reuses buffers instead of allocating per frame.
-- **Idle animations stop** – kramaframe animations come to rest when nothing is happening, so an idle monitor costs almost nothing.
+- **Idle animations stop** – kramaframe animations come to rest when nothing is happening; even the bar easing redraws only when a visible cell or percentage changes, so an idle monitor costs almost nothing.
+- **No stale frames** – every panel clears its own rect before drawing and the frame signature covers every rendered field, so shrinking or switching panels cannot leave ghost content behind.
 
 ## Project layout
 
@@ -61,12 +78,13 @@ shrink/grow when one is toggled.
 kramatop/
 ├── src/
 │   ├── main.rs          # entry point, CLI parsing, event loop, terminal setup
-│   ├── app.rs           # state, panel composition, key handling, frame signature
-│   ├── animator.rs      # kramaframe timelines: layout tween, panel fades, overlays
+│   ├── app.rs           # state, panel composition, focus/layout, mouse/keys, frame signature
+│   ├── animator.rs      # kramaframe timelines: layout tween, panel fades, overlays, bars
+│   ├── bars.rs          # eased bar values driven by the refresh interval
 │   ├── config.rs        # runtime options
 │   ├── fmt.rs           # allocation-free label formatting
 │   ├── history.rs       # ring buffers feeding the graphs
-│   ├── layout.rs        # panel set + adaptive tiling
+│   ├── layout.rs        # panel set, adaptive tiling, resize/move/drag clamping
 │   ├── theme.rs         # color themes and fading
 │   ├── metrics/
 │   │   ├── mod.rs       # snapshot types and the Metrics trait
@@ -74,7 +92,8 @@ kramatop/
 │   │   ├── net.rs       # /proc/net/dev parsing and rates
 │   │   └── gpu.rs       # amdgpu / NVIDIA / i915 probes, rate-limited
 │   └── ui/
-│       ├── mod.rs       # panel dispatch, footer
+│       ├── mod.rs       # panel dispatch, overlays
+│       ├── frame.rs     # panel chrome: title, [X], [action], focus marker
 │       ├── bar.rs       # shared block bars
 │       ├── cpu.rs       # CPU panel
 │       ├── memory.rs    # RAM/swap panel

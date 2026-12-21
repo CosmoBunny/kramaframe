@@ -98,18 +98,254 @@ impl PanelSet {
     }
 }
 
-/// Screen split: the body with a one-row footer underneath.
+/// Smallest panel the user can resize down to.
+pub const MIN_WIDTH: u16 = 8;
+pub const MIN_HEIGHT: u16 = 3;
+
+/// Screen split: the body fills the whole terminal.
 #[derive(Clone, Copy, Debug)]
 pub struct Screen {
     pub body: Rect,
-    pub footer: Rect,
 }
 
 pub fn screen(area: Rect) -> Screen {
-    let rows = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).split(area);
-    Screen {
-        body: rows[0],
-        footer: rows[1],
+    Screen { body: area }
+}
+
+/// Which edges of a panel a mouse drag is moving.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Edges {
+    pub left: bool,
+    pub right: bool,
+    pub top: bool,
+    pub bottom: bool,
+}
+
+impl Edges {
+    pub fn is_empty(self) -> bool {
+        !(self.left || self.right || self.top || self.bottom)
+    }
+}
+
+/// Direction for keyboard focus, resize and move steps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dir {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// Whether `a` and `b` share at least one cell (touching edges are fine).
+fn overlaps(a: Rect, b: Rect) -> bool {
+    if a.width == 0 || a.height == 0 || b.width == 0 || b.height == 0 {
+        return false;
+    }
+    a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
+}
+
+/// Whether `rect` lies inside `area` and clears every other panel.
+pub fn fits(rect: Rect, area: Rect, others: &[Rect]) -> bool {
+    rect.width > 0
+        && rect.height > 0
+        && rect.x >= area.x
+        && rect.y >= area.y
+        && rect.right() <= area.right()
+        && rect.bottom() <= area.bottom()
+        && !others.iter().any(|other| overlaps(rect, *other))
+}
+
+/// Grows or shrinks `rect` by one cell with Shift+arrows. Growth stops at the
+/// terminal edge or a neighbour; shrinking stops at the minimum panel size.
+/// The top-left corner stays put.
+pub fn resize(rect: Rect, dir: Dir, area: Rect, others: &[Rect]) -> Rect {
+    if rect.width == 0 || rect.height == 0 {
+        return rect;
+    }
+    let candidate = match dir {
+        Dir::Right => Rect {
+            width: rect.width.saturating_add(1),
+            ..rect
+        },
+        Dir::Left => {
+            if rect.width <= MIN_WIDTH {
+                return rect;
+            }
+            Rect {
+                width: rect.width - 1,
+                ..rect
+            }
+        }
+        Dir::Down => Rect {
+            height: rect.height.saturating_add(1),
+            ..rect
+        },
+        Dir::Up => {
+            if rect.height <= MIN_HEIGHT {
+                return rect;
+            }
+            Rect {
+                height: rect.height - 1,
+                ..rect
+            }
+        }
+    };
+    if fits(candidate, area, others) {
+        candidate
+    } else {
+        rect
+    }
+}
+
+/// Shifts `rect` by `(dx, dy)` cells, stopping if it would leave `area` or
+/// overlap another panel.
+pub fn move_rect(rect: Rect, dx: i16, dy: i16, area: Rect, others: &[Rect]) -> Rect {
+    if rect.width == 0 || rect.height == 0 {
+        return rect;
+    }
+    let x = (i32::from(rect.x) + i32::from(dx)).clamp(
+        i32::from(area.x),
+        i32::from(area.right().saturating_sub(rect.width)).max(i32::from(area.x)),
+    );
+    let y = (i32::from(rect.y) + i32::from(dy)).clamp(
+        i32::from(area.y),
+        i32::from(area.bottom().saturating_sub(rect.height)).max(i32::from(area.y)),
+    );
+    let candidate = Rect {
+        x: x as u16,
+        y: y as u16,
+        ..rect
+    };
+    if fits(candidate, area, others) {
+        candidate
+    } else {
+        rect
+    }
+}
+
+/// Applies a mouse drag to a panel: moving when no edge is grabbed, resizing
+/// the grabbed edges otherwise. `current` is kept when the new geometry would
+/// be invalid, so a drag stops at neighbours and the terminal edge.
+pub fn drag_rect(
+    start: Rect,
+    start_mouse: (u16, u16),
+    mouse: (u16, u16),
+    edges: Edges,
+    area: Rect,
+    others: &[Rect],
+    current: Rect,
+) -> Rect {
+    if start.width == 0 || start.height == 0 {
+        return current;
+    }
+    let dx = i32::from(mouse.0) - i32::from(start_mouse.0);
+    let dy = i32::from(mouse.1) - i32::from(start_mouse.1);
+
+    if edges.is_empty() {
+        let x = (i32::from(start.x) + dx).clamp(
+            i32::from(area.x),
+            i32::from(area.right().saturating_sub(start.width)).max(i32::from(area.x)),
+        );
+        let y = (i32::from(start.y) + dy).clamp(
+            i32::from(area.y),
+            i32::from(area.bottom().saturating_sub(start.height)).max(i32::from(area.y)),
+        );
+        let candidate = Rect {
+            x: x as u16,
+            y: y as u16,
+            ..start
+        };
+        return if fits(candidate, area, others) {
+            candidate
+        } else {
+            current
+        };
+    }
+
+    let mut left = i32::from(start.x);
+    let mut right = i32::from(start.right());
+    let mut top = i32::from(start.y);
+    let mut bottom = i32::from(start.bottom());
+    if edges.left {
+        left += dx;
+    }
+    if edges.right {
+        right += dx;
+    }
+    if edges.top {
+        top += dy;
+    }
+    if edges.bottom {
+        bottom += dy;
+    }
+
+    let min_w = i32::from(MIN_WIDTH.min(area.width));
+    let min_h = i32::from(MIN_HEIGHT.min(area.height));
+    if right - left < min_w {
+        if edges.left {
+            left = right - min_w;
+        } else {
+            right = left + min_w;
+        }
+    }
+    if bottom - top < min_h {
+        if edges.top {
+            top = bottom - min_h;
+        } else {
+            bottom = top + min_h;
+        }
+    }
+
+    let min_x = i32::from(area.x);
+    let max_x = i32::from(area.right());
+    let min_y = i32::from(area.y);
+    let max_y = i32::from(area.bottom());
+    if left < min_x {
+        if edges.left && !edges.right {
+            left = min_x;
+        } else {
+            left = min_x;
+            right = right.max(left + min_w).min(max_x);
+        }
+    }
+    if right > max_x {
+        if edges.right && !edges.left {
+            right = max_x;
+        } else {
+            right = max_x;
+            left = left.min(right - min_w).max(min_x);
+        }
+    }
+    if top < min_y {
+        if edges.top && !edges.bottom {
+            top = min_y;
+        } else {
+            top = min_y;
+            bottom = bottom.max(top + min_h).min(max_y);
+        }
+    }
+    if bottom > max_y {
+        if edges.bottom && !edges.top {
+            bottom = max_y;
+        } else {
+            bottom = max_y;
+            top = top.min(bottom - min_h).max(min_y);
+        }
+    }
+
+    if right <= left || bottom <= top {
+        return current;
+    }
+    let candidate = Rect::new(
+        left as u16,
+        top as u16,
+        (right - left) as u16,
+        (bottom - top) as u16,
+    );
+    if fits(candidate, area, others) {
+        candidate
+    } else {
+        current
     }
 }
 
@@ -288,11 +524,86 @@ mod tests {
     }
 
     #[test]
-    fn screen_splits_body_and_footer() {
+    fn screen_body_fills_the_terminal() {
         let screen = screen(area());
-        assert_eq!(screen.body.y, 0);
-        assert_eq!(screen.body.height, 39);
-        assert_eq!(screen.footer.y, 39);
-        assert_eq!(screen.footer.height, 1);
+        assert_eq!(screen.body, area());
+    }
+
+    #[test]
+    fn resize_grows_and_shrinks_with_a_minimum() {
+        let area = Rect::new(0, 0, 40, 20);
+        let rect = Rect::new(2, 2, 10, 6);
+        let grown = resize(rect, Dir::Right, area, &[]);
+        assert_eq!(grown, Rect::new(2, 2, 11, 6));
+        let grown = resize(grown, Dir::Down, area, &[]);
+        assert_eq!(grown, Rect::new(2, 2, 11, 7));
+        let shrunk = resize(grown, Dir::Left, area, &[]);
+        assert_eq!(shrunk, Rect::new(2, 2, 10, 7));
+        let shrunk = resize(shrunk, Dir::Up, area, &[]);
+        assert_eq!(shrunk, Rect::new(2, 2, 10, 6));
+
+        let mut tiny = Rect::new(2, 2, MIN_WIDTH, MIN_HEIGHT);
+        tiny = resize(tiny, Dir::Left, area, &[]);
+        tiny = resize(tiny, Dir::Up, area, &[]);
+        assert_eq!(tiny, Rect::new(2, 2, MIN_WIDTH, MIN_HEIGHT));
+    }
+
+    #[test]
+    fn resize_and_move_stop_at_neighbours_and_edges() {
+        let area = Rect::new(0, 0, 20, 10);
+        let rect = Rect::new(1, 1, 8, 4);
+        let neighbour = Rect::new(9, 1, 8, 4);
+        // Touching the neighbour's left edge blocks further growth.
+        assert_eq!(resize(rect, Dir::Right, area, &[neighbour]), rect);
+        // Moving right is blocked; moving left/up works until the edge.
+        assert_eq!(move_rect(rect, 1, 0, area, &[neighbour]), rect);
+        let moved = move_rect(rect, -1, 0, area, &[neighbour]);
+        assert_eq!(moved.x, 0);
+        assert_eq!(move_rect(moved, -1, 0, area, &[neighbour]), moved);
+        let moved = move_rect(rect, 0, -1, area, &[neighbour]);
+        assert_eq!(moved.y, 0);
+        // Growth stops at the terminal edge.
+        let edge = Rect::new(10, 0, 10, 4);
+        assert_eq!(resize(edge, Dir::Right, area, &[]), edge);
+    }
+
+    #[test]
+    fn mouse_drag_moves_and_resizes_with_edges() {
+        let area = Rect::new(0, 0, 30, 12);
+        let start = Rect::new(5, 2, 10, 5);
+        let moved = drag_rect(start, (8, 3), (11, 4), Edges::default(), area, &[], start);
+        assert_eq!(moved, Rect::new(8, 3, 10, 5));
+
+        let right = Edges {
+            right: true,
+            ..Edges::default()
+        };
+        let resized = drag_rect(start, (15, 4), (18, 4), right, area, &[], start);
+        assert_eq!(resized, Rect::new(5, 2, 13, 5));
+
+        let corner = Edges {
+            left: true,
+            top: true,
+            ..Edges::default()
+        };
+        let resized = drag_rect(start, (5, 2), (3, 1), corner, area, &[], start);
+        assert_eq!(resized, Rect::new(3, 1, 12, 6));
+
+        // Shrinking below the minimum stops at MIN_WIDTH/MIN_HEIGHT.
+        let too_small = drag_rect(
+            start,
+            (15, 7),
+            (0, 0),
+            Edges {
+                right: true,
+                bottom: true,
+                ..Edges::default()
+            },
+            area,
+            &[],
+            start,
+        );
+        assert_eq!(too_small.width, MIN_WIDTH);
+        assert_eq!(too_small.height, MIN_HEIGHT);
     }
 }

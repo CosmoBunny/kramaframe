@@ -24,6 +24,7 @@ impl Animator {
                 "help" EaseOut [0] 0.18 s;
                 "menu" EaseOut [0] 0.16 s;
                 "layout" EaseInOut [0] 0.22 s;
+                "bars" EaseOut [0] 1.0 s;
                 "panel" EaseOut [0, 1, 2, 3, 4] 0.18 s;
             ),
         }
@@ -114,6 +115,27 @@ impl Animator {
     /// Eased layout tween progress: 0 = captured start, 1 = target.
     pub fn layout(&self) -> f32 {
         self.value("layout", 0)
+    }
+
+    /// Sets the bar transition duration to `interval` and plays it from the
+    /// start. Tying the duration to the refresh interval keeps the bars
+    /// gliding continuously between samples.
+    pub fn restart_bars(&mut self, interval: Duration) {
+        self.retime_bars(interval);
+        self.krama.restart_progress("bars", 0);
+    }
+
+    /// Retunes the bar transition to a new refresh interval. A transition
+    /// already in flight keeps its progress and finishes over the new time.
+    pub fn retime_bars(&mut self, interval: Duration) {
+        let millis = interval.as_millis().clamp(1, u16::MAX as u128) as u16;
+        self.krama
+            .set_timing("bars", 0, TRES16Bits::from_millis(millis));
+    }
+
+    /// Bar transition progress: 0 = previous values, 1 = latest sample.
+    pub fn bars(&self) -> f32 {
+        self.value("bars", 0)
     }
 
     /// Starts (or reverses) a panel's content fade toward `open`.
@@ -217,6 +239,33 @@ mod tests {
         assert!((anim.panel(Panel::Ram) - 1.0).abs() < 1e-3);
         // A panel that was never opened stays hidden.
         assert_eq!(anim.panel(Panel::Gpu), 0.0);
+    }
+
+    #[test]
+    fn bars_transition_tracks_the_refresh_interval() {
+        let mut slow = Animator::new();
+        slow.restart_bars(Duration::from_millis(1000));
+        let mut fast = Animator::new();
+        fast.restart_bars(Duration::from_millis(100));
+        // One 50 ms frame gets halfway through a 100 ms transition but only
+        // 5% of a 1000 ms one.
+        slow.tick(Duration::from_millis(50));
+        fast.tick(Duration::from_millis(50));
+        assert!(slow.bars() < 0.15, "slow = {}", slow.bars());
+        assert!(fast.bars() > 0.4, "fast = {}", fast.bars());
+        assert!(slow.bars() < fast.bars());
+    }
+
+    #[test]
+    fn retime_bars_changes_the_remaining_duration() {
+        let mut anim = Animator::new();
+        anim.restart_bars(Duration::from_millis(1000));
+        anim.tick(Duration::from_millis(500));
+        let before = anim.bars();
+        anim.retime_bars(Duration::from_millis(2000));
+        anim.tick(Duration::from_millis(100));
+        // At half speed the new progress advances by roughly 0.05.
+        assert!(anim.bars() > before && anim.bars() < before + 0.15);
     }
 
     #[test]

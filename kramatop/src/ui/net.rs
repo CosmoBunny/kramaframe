@@ -4,12 +4,12 @@ use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
-use ratatui::text::Span;
-use ratatui::widgets::{Block, Widget};
 
 use crate::app::App;
+use crate::layout::Panel;
 use crate::metrics::{NetInterface, NetworkSnapshot};
 use crate::theme::Theme;
+use crate::ui::frame;
 use crate::ui::memory::human_bytes;
 
 /// Formats a byte rate with a per-second suffix: `1536.0` -> `1.5 KiB/s`.
@@ -61,24 +61,31 @@ fn put_right(buf: &mut Buffer, y: u16, left: u16, right: u16, text: &str, style:
 }
 
 pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
-    draw(f.buffer_mut(), area, &app.snapshot().net, theme);
+    draw(
+        f.buffer_mut(),
+        area,
+        &app.snapshot().net,
+        app.focused_panel() == Panel::Net,
+        app.action_label(Panel::Net),
+        theme,
+    );
 }
 
-fn draw(buf: &mut Buffer, area: Rect, net: &NetworkSnapshot, theme: &Theme) {
-    // Block indexes the buffer directly, so never hand it an out-of-bounds area.
+fn draw(
+    buf: &mut Buffer,
+    area: Rect,
+    net: &NetworkSnapshot,
+    focused: bool,
+    action: Option<&str>,
+    theme: &Theme,
+) {
+    // Never hand the frame an out-of-bounds area.
     let area = area.intersection(buf.area);
     if area.width == 0 || area.height == 0 {
         return;
     }
 
-    let block = Block::bordered()
-        .border_style(Style::default().fg(theme.dim))
-        .title(Span::styled(" NET ", Style::default().fg(theme.accent)));
-    let inner = block.inner(area);
-    block.render(area, buf);
-
-    // Direct buffer writes below bypass the widget, so stay inside the buffer.
-    let inner = inner.intersection(buf.area);
+    let inner = frame::render(buf, area, "NET", focused, action, theme);
     if inner.width == 0 || inner.height == 0 {
         return;
     }

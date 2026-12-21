@@ -89,10 +89,10 @@ fn render_braille(buf: &mut Buffer, area: Rect, lines: &[Line<'_>], max: f32, fl
             let mut color = None;
             for line in lines {
                 let mut line_mask = 0_u8;
-                for dc in 0..2 {
+                for (dc, bits) in DOT_BITS.iter().enumerate() {
                     let dot_col = col as usize * 2 + dc;
                     let filled = filled_rows(line.series, dot_col, dot_width, dot_height, max);
-                    for (r, &bit) in DOT_BITS[dc].iter().enumerate() {
+                    for (r, &bit) in bits.iter().enumerate() {
                         let dot_row = row as usize * 4 + r;
                         let from_anchor = if flipped {
                             dot_row

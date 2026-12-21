@@ -3,16 +3,8 @@
 use ratatui::buffer::Buffer;
 use ratatui::style::Color;
 
+use crate::bars;
 use crate::theme::Theme;
-
-/// Clamps to `0..=1`, mapping NaN and infinities to zero.
-fn sanitize(value: f32) -> f32 {
-    if value.is_finite() {
-        value.clamp(0.0, 1.0)
-    } else {
-        0.0
-    }
-}
 
 /// Paints a compact block bar: `█` for the filled part, `░` for the rest.
 ///
@@ -33,7 +25,7 @@ pub fn draw_bar(
     }
 
     let width = width.min(area.right() - x);
-    let filled_cells = (sanitize(value) * f32::from(width)).round() as u16;
+    let filled_cells = bars::filled_cells(value, width);
     for i in 0..width {
         let cell = &mut buf[(x + i, y)];
         if i < filled_cells {
@@ -46,15 +38,25 @@ pub fn draw_bar(
     }
 }
 
+/// Load band used for bar and percentage colors: 0 accent, 1 secondary
+/// (60% up to 85%), 2 red (above 85%).
+pub fn level_index(value: f32) -> u8 {
+    let value = bars::sanitize(value);
+    if value > 0.85 {
+        2
+    } else if value >= 0.6 {
+        1
+    } else {
+        0
+    }
+}
+
 /// Color for a load level: accent below 60%, secondary up to 85%, then red.
 pub fn level_color(value: f32, theme: &Theme) -> Color {
-    let value = sanitize(value);
-    if value > 0.85 {
-        Color::Red
-    } else if value >= 0.6 {
-        theme.secondary
-    } else {
-        theme.accent
+    match level_index(value) {
+        2 => Color::Red,
+        1 => theme.secondary,
+        _ => theme.accent,
     }
 }
 
