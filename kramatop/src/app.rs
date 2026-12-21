@@ -242,6 +242,8 @@ impl App {
         }
         self.metrics
             .set_gpu_active(self.panels.is_shown(Panel::Gpu));
+        self.metrics
+            .set_process_active(self.panels.is_shown(Panel::Process));
 
         if !self.config.animations {
             self.animator.tick(Duration::from_secs(1));
@@ -412,6 +414,8 @@ impl App {
         self.retarget();
         self.metrics
             .set_gpu_active(self.panels.is_shown(Panel::Gpu));
+        self.metrics
+            .set_process_active(self.panels.is_shown(Panel::Process));
         if !now_shown && self.focused == panel {
             self.ensure_focus();
         }
@@ -719,6 +723,22 @@ impl App {
         self.config.interval
     }
 
+    /// Frame period implied by the `--fps` cap.
+    pub fn frame_period(&self) -> Duration {
+        Duration::from_secs_f64(1.0 / f64::from(self.config.frame_rate.max(1)))
+    }
+
+    /// How long the event loop may sleep before the next useful frame: the
+    /// next animation frame while something animates, otherwise the next
+    /// metrics sample (nothing can change in between).
+    pub fn poll_timeout(&self, elapsed: Duration, frame: Duration) -> Duration {
+        if self.animator.is_running() {
+            frame.checked_sub(elapsed).unwrap_or(Duration::ZERO)
+        } else {
+            self.config.interval.saturating_sub(self.since_sample)
+        }
+    }
+
     pub fn graph_style(&self) -> crate::config::GraphStyle {
         self.config.graph_style
     }
@@ -769,6 +789,8 @@ impl App {
         }
         self.animator.tick(Duration::from_secs(1));
         self.custom_layout = true;
+        self.metrics
+            .set_process_active(self.panels.is_shown(Panel::Process));
 
         // Draw the restored arrangement immediately instead of tweening from
         // whatever was on screen before the session was loaded.
@@ -1630,6 +1652,33 @@ mod tests {
         let close = crate::ui::frame::close_rect(rect).unwrap();
         click(&mut app, close.x + 1, close.y);
         assert_eq!(app.panel_mode(Panel::Cpu), None);
+    }
+
+    #[test]
+    fn poll_timeout_sleeps_until_the_next_sample_when_idle() {
+        let config = Config {
+            animations: false,
+            interval: Duration::from_millis(500),
+            ..config()
+        };
+        let mut app = app_with(vec![fake_snapshot()], config);
+        let frame = Duration::from_millis(16);
+        assert_eq!(
+            app.poll_timeout(Duration::ZERO, frame),
+            Duration::from_millis(500)
+        );
+
+        // A focus change starts the title animation: poll at frame rate.
+        app.handle_key_event(key(KeyCode::Up, KeyModifiers::ALT));
+        assert_eq!(
+            app.poll_timeout(Duration::from_millis(4), frame),
+            Duration::from_millis(12)
+        );
+        app.tick(Duration::from_millis(16));
+        assert_eq!(
+            app.poll_timeout(Duration::ZERO, frame),
+            Duration::from_millis(484)
+        );
     }
 
     #[test]

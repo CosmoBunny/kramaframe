@@ -1,8 +1,10 @@
 //! Linux `/proc` backend.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::io::Read as _;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::gpu::Gpu;
 use super::net as netmod;
@@ -13,8 +15,12 @@ use super::{
 
 /// Size of a memory page reported by `/proc/<pid>/statm` (resident field).
 const PAGE_SIZE: u64 = 4096;
-/// Maximum number of process rows kept per sample.
-const MAX_PROCESSES: usize = 256;
+/// Maximum process rows kept per sample. A panel shows a few dozen rows at
+/// most, so keeping more only costs memory reads and clones.
+const MAX_PROCESSES: usize = 64;
+/// The process scan is heavier than the rest of a sample; when the refresh
+/// interval is shorter, reuse the last scan and only rescan this often.
+const PROCESS_SAMPLE_MIN: Duration = Duration::from_millis(250);
 
 const PROC_STAT: &str = "/proc/stat";
 const PROC_CPUINFO: &str = "/proc/cpuinfo";
@@ -36,13 +42,17 @@ struct CpuTimes {
 }
 
 /// One parsed `/proc/<pid>/stat` line.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 struct ProcessStat {
     pid: u32,
     comm: String,
     state: char,
     /// utime + stime, in jiffies.
     jiffies: u64,
+    /// CPU share since the previous sample, `0..=100`.
+    cpu: f32,
+    /// Resident bytes, read only for rows that can be displayed.
+    memory: u64,
 }
 
 /// Samples Linux system metrics from `/proc` and `/sys`.
@@ -61,6 +71,19 @@ pub struct Procfs {
     last_sample: Option<Instant>,
     /// Cached GPU reading.
     gpu: Gpu,
+    /// Whether the process table is visible; the scan is skipped otherwise.
+    process_active: bool,
+    /// Reused path and file buffers for the per-process reads.
+    path_buf: String,
+    stat_buf: String,
+    /// Reused maps/vectors so a sample does not rebuild its allocations.
+    process_map: HashMap<u32, u64>,
+    process_stats: Vec<ProcessStat>,
+    /// When the process scan last ran, and the jiffies accumulated since.
+    last_process_scan: Option<Instant>,
+    process_total_delta: u64,
+    /// Last scan result, reused between throttled samples.
+    cached_processes: Vec<ProcessInfo>,
 }
 
 impl Procfs {
@@ -73,6 +96,14 @@ impl Procfs {
             prev_net: Vec::new(),
             last_sample: None,
             gpu: Gpu::new(),
+            process_active: true,
+            path_buf: String::with_capacity(32),
+            stat_buf: String::with_capacity(512),
+            process_map: HashMap::new(),
+            process_stats: Vec::new(),
+            last_process_scan: None,
+            process_total_delta: 0,
+            cached_processes: Vec::new(),
         }
     }
 
@@ -119,67 +150,119 @@ impl Procfs {
         }
     }
 
-    /// Samples every `/proc/<pid>` entry, converting jiffies into CPU percent.
+    /// Runs the process scan at most every [`PROCESS_SAMPLE_MIN`], reusing the
+    /// previous rows in between. CPU deltas cover the whole span since the
+    /// last scan, so throttling does not skew percentages.
     fn sample_processes(&mut self) -> Vec<ProcessInfo> {
-        let total_delta = self.total_delta;
-        let mut current = HashMap::new();
-        let mut processes = Vec::new();
+        if !self.process_active {
+            self.process_total_delta = 0;
+            return Vec::new();
+        }
+        self.process_total_delta = self.process_total_delta.saturating_add(self.total_delta);
+        let now = Instant::now();
+        let due = self
+            .last_process_scan
+            .is_none_or(|last| now.duration_since(last) >= PROCESS_SAMPLE_MIN);
+        if due {
+            let delta = std::mem::take(&mut self.process_total_delta);
+            self.last_process_scan = Some(now);
+            self.cached_processes = self.scan_processes(delta);
+        }
+        self.cached_processes.clone()
+    }
 
-        let Ok(entries) = std::fs::read_dir("/proc") else {
-            return processes;
-        };
+    /// Samples every `/proc/<pid>` entry, converting jiffies into CPU percent.
+    ///
+    /// Buffers are reused between samples and the process map is swapped
+    /// instead of rebuilt. `statm` is only read for rows that survive the
+    /// display cut, so the common path touches two files per process instead
+    /// of reading memory for all of them.
+    fn scan_processes(&mut self, total_delta: u64) -> Vec<ProcessInfo> {
+        let mut current = std::mem::take(&mut self.process_map);
+        current.clear();
+        let mut stats = std::mem::take(&mut self.process_stats);
+        stats.clear();
 
-        for entry in entries.flatten() {
-            let Some(pid) = entry
-                .file_name()
-                .to_str()
-                .and_then(|name| name.parse::<u32>().ok())
-            else {
-                continue;
-            };
+        if let Ok(entries) = std::fs::read_dir("/proc") {
+            for entry in entries.flatten() {
+                let Some(pid) = entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|name| name.parse::<u32>().ok())
+                else {
+                    continue;
+                };
 
-            // The process may vanish between the two reads; skip it then.
-            let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-                continue;
-            };
-            let Some(stat) = parse_process_stat(&stat) else {
-                continue;
-            };
-
-            let memory = std::fs::read_to_string(format!("/proc/{pid}/statm"))
-                .map(|statm| parse_statm_resident(&statm).saturating_mul(PAGE_SIZE))
-                .unwrap_or(0);
-
-            let cpu = match (self.prev_procs.get(&pid), total_delta) {
-                (Some(&before), delta) if delta > 0 => {
-                    let busy = stat.jiffies.saturating_sub(before);
-                    ((busy as f64 / delta as f64) * 100.0).clamp(0.0, 100.0) as f32
+                // The process may vanish between the two reads; skip it then.
+                self.path_buf.clear();
+                let _ = write!(self.path_buf, "/proc/{pid}/stat");
+                if read_reusing(&self.path_buf, &mut self.stat_buf).is_none() {
+                    continue;
                 }
-                _ => 0.0,
-            };
+                let Some(mut stat) = parse_process_stat(&self.stat_buf) else {
+                    continue;
+                };
 
-            current.insert(pid, stat.jiffies);
-            processes.push(ProcessInfo {
-                pid,
-                name: stat.comm,
-                cpu,
-                memory,
-                state: stat.state,
-            });
+                stat.cpu = match (self.prev_procs.get(&pid), total_delta) {
+                    (Some(&before), delta) if delta > 0 => {
+                        let busy = stat.jiffies.saturating_sub(before);
+                        ((busy as f64 / delta as f64) * 100.0).clamp(0.0, 100.0) as f32
+                    }
+                    _ => 0.0,
+                };
+                current.insert(pid, stat.jiffies);
+                stats.push(stat);
+            }
         }
 
-        // Dropping the old map prunes pids that exited since the last sample.
-        self.prev_procs = current;
+        // Swap instead of replacing: the old map keeps its capacity for the
+        // next sample, and pids that exited are simply absent from `current`.
+        std::mem::swap(&mut self.prev_procs, &mut current);
+        self.process_map = current;
 
-        processes.sort_by(|a, b| {
+        stats.sort_by(|a, b| {
+            b.cpu
+                .partial_cmp(&a.cpu)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        stats.truncate(MAX_PROCESSES);
+        for stat in &mut stats {
+            self.path_buf.clear();
+            let _ = write!(self.path_buf, "/proc/{}/statm", stat.pid);
+            if read_reusing(&self.path_buf, &mut self.stat_buf).is_some() {
+                stat.memory = parse_statm_resident(&self.stat_buf).saturating_mul(PAGE_SIZE);
+            }
+        }
+        stats.sort_by(|a, b| {
             b.cpu
                 .partial_cmp(&a.cpu)
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then_with(|| b.memory.cmp(&a.memory))
         });
-        processes.truncate(MAX_PROCESSES);
+
+        let processes = stats
+            .drain(..)
+            .map(|stat| ProcessInfo {
+                pid: stat.pid,
+                name: stat.comm,
+                cpu: stat.cpu,
+                memory: stat.memory,
+                state: stat.state,
+            })
+            .collect();
+        // `drain` kept the capacity; hand the empty vector back.
+        self.process_stats = stats;
         processes
     }
+}
+
+/// Reads `path` into `buf`, reusing its capacity so the read completes in
+/// one or two syscalls instead of growing a fresh string each time.
+fn read_reusing(path: &str, buf: &mut String) -> Option<()> {
+    buf.clear();
+    let mut file = std::fs::File::open(path).ok()?;
+    file.read_to_string(buf).ok()?;
+    Some(())
 }
 
 impl Default for Procfs {
@@ -211,6 +294,16 @@ impl Metrics for Procfs {
 
     fn set_gpu_active(&mut self, active: bool) {
         self.gpu.set_active(active);
+    }
+
+    fn set_process_active(&mut self, active: bool) {
+        if active && !self.process_active {
+            // Deltas from before the pause would show as one huge spike.
+            self.prev_procs.clear();
+            self.last_process_scan = None;
+            self.process_total_delta = 0;
+        }
+        self.process_active = active;
     }
 }
 
@@ -495,17 +588,20 @@ fn parse_process_stat(line: &str) -> Option<ProcessStat> {
     let pid = line[..open].trim().parse().ok()?;
     let comm = line[open + 1..close].to_string();
 
-    // After comm: field 3 is state, then utime (14) and stime (15).
-    let rest: Vec<&str> = line[close + 1..].split_whitespace().collect();
-    let state = rest.first()?.chars().next()?;
-    let utime: u64 = rest.get(11)?.parse().ok()?;
-    let stime: u64 = rest.get(12)?.parse().ok()?;
+    // After comm: field 3 is state, then utime (14) and stime (15). Iterating
+    // avoids the temporary Vec the old parser allocated per process.
+    let mut rest = line[close + 1..].split_whitespace();
+    let state = rest.next()?.chars().next()?;
+    let utime: u64 = rest.nth(10)?.parse().ok()?;
+    let stime: u64 = rest.next()?.parse().ok()?;
 
     Some(ProcessStat {
         pid,
         comm,
         state,
         jiffies: utime.saturating_add(stime),
+        cpu: 0.0,
+        memory: 0,
     })
 }
 
@@ -682,6 +778,29 @@ Cached:          150 kB
 
         let entries = vec![("bogus".to_string(), Some("999000".to_string()))];
         assert_eq!(pick_thermal_temp(&entries), None);
+    }
+
+    #[test]
+    fn hidden_process_panel_skips_the_scan() {
+        let mut procfs = Procfs::new();
+        procfs.set_process_active(false);
+        assert!(procfs.sample_processes().is_empty());
+        assert_eq!(procfs.process_total_delta, 0);
+        // Re-enabling starts from a clean delta map.
+        procfs.set_process_active(true);
+        assert!(procfs.prev_procs.is_empty());
+    }
+
+    #[test]
+    fn read_reusing_keeps_the_buffer_capacity() {
+        let path = std::env::temp_dir().join("kramatop-read-reusing.txt");
+        std::fs::write(&path, "hello").unwrap();
+        let mut buf = String::with_capacity(64);
+        let capacity = buf.capacity();
+        assert_eq!(read_reusing(path.to_str().unwrap(), &mut buf), Some(()));
+        assert_eq!(buf, "hello");
+        assert_eq!(buf.capacity(), capacity);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

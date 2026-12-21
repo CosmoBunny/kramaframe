@@ -88,6 +88,10 @@ pub trait Metrics: Send {
     /// Tells the backend whether a GPU panel is visible, so expensive probes
     /// only run while their output is on screen.
     fn set_gpu_active(&mut self, _active: bool) {}
+
+    /// Tells the backend whether the process table is visible, so the
+    /// per-process `/proc` scan can be skipped while it is hidden.
+    fn set_process_active(&mut self, _active: bool) {}
 }
 
 /// Creates the backend for the current platform.

@@ -52,6 +52,9 @@ struct Cli {
     /// Ignore the saved session for this run and start from the default tiling.
     #[arg(long)]
     reset_layout: bool,
+    /// Maximum redraws per second (default 60; lower uses less CPU).
+    #[arg(long, value_name = "N")]
+    fps: Option<u32>,
 }
 
 impl Cli {
@@ -63,6 +66,9 @@ impl Cli {
         config.animations = !self.no_animation;
         if let Some(theme) = self.theme {
             config.theme_index = theme;
+        }
+        if let Some(fps) = self.fps {
+            config.frame_rate = fps.clamp(1, 240);
         }
         config
     }
@@ -96,9 +102,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     result
 }
 
-/// Frame/tick period of the event loop.
-const TICK_RATE: Duration = Duration::from_millis(16);
-
 /// Minimum gap between session writes while the layout keeps changing.
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
 
@@ -107,7 +110,7 @@ fn run(
     mut app: App,
     store: &SessionStore,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let tick_rate = TICK_RATE;
+    let tick_rate = app.frame_period();
     let size = terminal.size()?;
     app.resize(Rect::new(0, 0, size.width, size.height));
     let mut last = Instant::now();
@@ -123,8 +126,10 @@ fn run(
         }
 
         // Wait for input for whatever remains of the tick, then drain the
-        // queue so bursts of events are handled in one pass.
-        let timeout = tick_timeout(tick_rate, last.elapsed());
+        // queue so bursts of events are handled in one pass. With no
+        // animation running there is nothing to draw until the next sample,
+        // so sleep all the way to it instead of waking 60 times a second.
+        let timeout = app.poll_timeout(last.elapsed(), tick_rate);
         let mut redraw = false;
         if event::poll(timeout)? {
             redraw |= handle_event(&mut app, event::read()?);
@@ -155,11 +160,6 @@ fn run(
     Ok(())
 }
 
-/// Time left before the next tick, saturating at zero when it is overdue.
-fn tick_timeout(tick_rate: Duration, elapsed: Duration) -> Duration {
-    tick_rate.checked_sub(elapsed).unwrap_or(Duration::ZERO)
-}
-
 /// Applies one terminal event and reports whether it may change the screen.
 fn handle_event(app: &mut App, event: Event) -> bool {
     match event {
@@ -188,18 +188,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tick_timeout_is_remaining_time() {
-        assert_eq!(
-            tick_timeout(Duration::from_millis(16), Duration::from_millis(4)),
-            Duration::from_millis(12)
-        );
-    }
-
-    #[test]
-    fn tick_timeout_saturates_when_overdue() {
-        assert_eq!(
-            tick_timeout(Duration::from_millis(16), Duration::from_millis(40)),
-            Duration::ZERO
-        );
+    fn cli_flows_into_config() {
+        let cli = Cli::try_parse_from([
+            "kramatop",
+            "--interval",
+            "250",
+            "--fps",
+            "30",
+            "--no-animation",
+            "--theme",
+            "2",
+        ])
+        .unwrap();
+        let config = cli.into_config();
+        assert_eq!(config.interval, Duration::from_millis(250));
+        assert_eq!(config.frame_rate, 30);
+        assert!(!config.animations);
+        assert_eq!(config.theme_index, 2);
     }
 }

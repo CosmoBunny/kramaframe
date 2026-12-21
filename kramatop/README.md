@@ -24,6 +24,7 @@ cargo build --release -p kramatop
 | `--interval MS` | Sampling/refresh interval in milliseconds. |
 | `--no-animation` | Disable panel animations (static rendering). |
 | `--theme N` | Select a color theme by index. |
+| `--fps N` | Maximum redraws per second (default 60; lower uses less CPU). |
 | `--config PATH` | Config/session file (default `$XDG_CONFIG_HOME/kramatop/config.toml`). |
 | `--no-session` | Do not load or save the session layout. |
 | `--reset-layout` | Ignore the saved session and start from the default tiling. |
@@ -82,10 +83,10 @@ different terminal size. Delete the file, pass `--reset-layout`, or use
 
 ## How it stays light
 
-- **procfs sampling** – metrics are read straight from `/proc` on an interval, with no daemon or background collector.
+- **procfs sampling** – metrics are read straight from `/proc` on an interval, with no daemon or background collector. Reads reuse their buffers, memory (`statm`) is only read for rows that can be shown, and the heavier process scan is throttled to 250 ms when the refresh interval is shorter.
 - **Dirty-frame skipping** – frames are only redrawn when something actually changed.
 - **Allocation-free rendering** – the hot render path reuses buffers instead of allocating per frame.
-- **Idle animations stop** – kramaframe animations come to rest when nothing is happening; even the bar easing redraws only when a visible cell or percentage changes, so an idle monitor costs almost nothing.
+- **Idle animations stop** – kramaframe animations come to rest when nothing is happening; even the bar easing redraws only when a visible cell or percentage changes. With nothing animating, the event loop sleeps until the next sample instead of waking every frame, so an idle monitor costs almost nothing.
 - **No stale frames** – every panel clears its own rect before drawing and the frame signature covers every rendered field, so shrinking or switching panels cannot leave ghost content behind.
 
 ## Project layout

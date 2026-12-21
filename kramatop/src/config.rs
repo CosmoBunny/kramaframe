@@ -48,6 +48,8 @@ pub struct Config {
     pub theme_index: usize,
     /// Glyphs used by the history graphs.
     pub graph_style: GraphStyle,
+    /// Maximum animation redraws per second.
+    pub frame_rate: u32,
 }
 
 impl Default for Config {
@@ -58,6 +60,7 @@ impl Default for Config {
             animations: true,
             theme_index: 0,
             graph_style: GraphStyle::default(),
+            frame_rate: 60,
         }
     }
 }
