@@ -1,4 +1,4 @@
-//! Fading, resizing help overlay driven by the animator.
+//! Fading, resizing help overlay driven by the kramaframe animator.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;

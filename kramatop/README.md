@@ -1,6 +1,6 @@
 # kramatop
 
-`kramatop` is a btop-style terminal system monitor built with [ratatui](https://ratatui.rs). It renders a live dashboard of CPU, memory, networking, GPU and running processes, using animated panels that stay smooth without wasting cycles. It is currently Linux-first, reading its metrics from `/proc`.
+`kramatop` is a btop-style terminal system monitor built with [ratatui](https://ratatui.rs) and `kramaframe`. It renders a live dashboard of CPU, memory, networking, GPU and running processes, using animated panels that stay smooth without wasting cycles. It is currently Linux-first, reading its metrics from `/proc`.
 
 ## Build & run
 
@@ -88,7 +88,7 @@ different terminal size. Delete the file, pass `--reset-layout`, or use
 - **procfs sampling** – metrics are read straight from `/proc` on an interval, with no daemon or background collector. Reads reuse their buffers, memory (`statm`) is only read for rows that can be shown, and the heavier process scan is throttled to 250 ms when the refresh interval is shorter.
 - **Dirty-frame skipping** – frames are only redrawn when something actually changed.
 - **Allocation-free rendering** – the hot render path reuses buffers instead of allocating per frame.
-- **Idle animations stop** – animations are plain easing formulas over a `0..=1` progress, so they come to rest exactly at their target when nothing is happening; even the bar easing redraws only when a visible cell or percentage changes. With nothing animating, the event loop sleeps until the next sample instead of waking every frame, so an idle monitor costs almost nothing.
+- **Idle animations stop** – kramaframe animations come to rest when nothing is happening; even the bar easing redraws only when a visible cell or percentage changes. With nothing animating, the event loop sleeps until the next sample instead of waking every frame, so an idle monitor costs almost nothing.
 - **No stale frames** – every panel clears its own rect before drawing and the frame signature covers every rendered field, so shrinking or switching panels cannot leave ghost content behind.
 
 ## Project layout
@@ -98,7 +98,7 @@ kramatop/
 ├── src/
 │   ├── main.rs          # entry point, CLI parsing, event loop, terminal setup
 │   ├── app.rs           # state, panel composition, focus/layout, mouse/keys, frame signature
-│   ├── animator.rs      # formula timelines: layout tween, panel fades, overlays, bars
+│   ├── animator.rs      # kramaframe timelines: layout tween, panel fades, overlays, bars
 │   ├── bars.rs          # eased bar values driven by the refresh interval
 │   ├── config.rs        # runtime options and session persistence
 │   ├── fmt.rs           # allocation-free label formatting
