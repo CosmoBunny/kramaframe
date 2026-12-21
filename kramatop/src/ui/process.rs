@@ -183,7 +183,7 @@ mod tests {
         assert!(text.contains("42"));
         assert!(text.contains("kworker"));
         assert!(text.contains("12.5"));
-        assert!(text.contains("2.0 MiB"));
+        assert!(text.contains("2.0     M"));
     }
 
     #[test]

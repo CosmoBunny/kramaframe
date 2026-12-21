@@ -158,43 +158,76 @@ pub fn fits(rect: Rect, area: Rect, others: &[Rect]) -> bool {
         && !others.iter().any(|other| overlaps(rect, *other))
 }
 
-/// Grows or shrinks `rect` by one cell with Shift+arrows. Growth stops at the
-/// terminal edge or a neighbour; shrinking stops at the minimum panel size.
-/// The top-left corner stays put.
+/// Moves the border named by `dir` one cell in that direction. The arrow
+/// picks which edge to move: `Left` moves the left edge left (growing the
+/// panel), `Right` moves the right edge right, and so on. When that edge is
+/// locked by the terminal or a neighbour, the opposite edge moves the same
+/// way instead, shrinking the panel. A panel at the top-right corner, for
+/// example, grows leftwards with Shift+Left and shrinks from the left with
+/// Shift+Right, because its right edge is pinned to the screen.
 pub fn resize(rect: Rect, dir: Dir, area: Rect, others: &[Rect]) -> Rect {
     if rect.width == 0 || rect.height == 0 {
         return rect;
     }
-    let candidate = match dir {
+    let grow = match dir {
+        Dir::Left => Rect {
+            x: rect.x.saturating_sub(1),
+            width: rect.width.saturating_add(1),
+            ..rect
+        },
         Dir::Right => Rect {
             width: rect.width.saturating_add(1),
             ..rect
         },
-        Dir::Left => {
-            if rect.width <= MIN_WIDTH {
-                return rect;
-            }
-            Rect {
-                width: rect.width - 1,
-                ..rect
-            }
-        }
+        Dir::Up => Rect {
+            y: rect.y.saturating_sub(1),
+            height: rect.height.saturating_add(1),
+            ..rect
+        },
         Dir::Down => Rect {
             height: rect.height.saturating_add(1),
             ..rect
         },
-        Dir::Up => {
-            if rect.height <= MIN_HEIGHT {
-                return rect;
-            }
-            Rect {
-                height: rect.height - 1,
-                ..rect
-            }
-        }
     };
-    if fits(candidate, area, others) {
-        candidate
+    let edge_is_free = match dir {
+        Dir::Left => rect.x > area.x,
+        Dir::Right => rect.right() < area.right(),
+        Dir::Up => rect.y > area.y,
+        Dir::Down => rect.bottom() < area.bottom(),
+    };
+    if edge_is_free
+        && grow.width >= MIN_WIDTH
+        && grow.height >= MIN_HEIGHT
+        && fits(grow, area, others)
+    {
+        return grow;
+    }
+
+    // Named edge is locked: move the opposite edge in the same direction,
+    // which shrinks the panel.
+    let shrink = match dir {
+        Dir::Left if rect.width > MIN_WIDTH => Rect {
+            width: rect.width - 1,
+            ..rect
+        },
+        Dir::Right if rect.width > MIN_WIDTH => Rect {
+            x: rect.x + 1,
+            width: rect.width - 1,
+            ..rect
+        },
+        Dir::Up if rect.height > MIN_HEIGHT => Rect {
+            height: rect.height - 1,
+            ..rect
+        },
+        Dir::Down if rect.height > MIN_HEIGHT => Rect {
+            y: rect.y + 1,
+            height: rect.height - 1,
+            ..rect
+        },
+        _ => rect,
+    };
+    if shrink.width >= MIN_WIDTH && shrink.height >= MIN_HEIGHT && fits(shrink, area, others) {
+        shrink
     } else {
         rect
     }
@@ -361,8 +394,10 @@ pub fn tile(area: Rect, set: &PanelSet) -> [Rect; PANEL_COUNT] {
 
     let (module_area, process_area) = match (modules > 0, process) {
         (true, true) => {
-            // Panels get a btop-like cap; spare height belongs to processes.
-            let rows = Layout::vertical([Constraint::Max(14), Constraint::Min(6)]).split(area);
+            // Modules get two thirds of the height; the process table is
+            // deliberately compact instead of swallowing the terminal.
+            let rows =
+                Layout::vertical([Constraint::Ratio(2, 3), Constraint::Ratio(1, 3)]).split(area);
             (rows[0], rows[1])
         }
         (true, false) => (area, Rect::default()),
@@ -473,6 +508,7 @@ mod tests {
         let cpu = rects[Panel::Cpu.index()];
         let ram = rects[Panel::Ram.index()];
         assert!(process.height >= 6);
+        assert!(process.height < cpu.height, "process table stays compact");
         assert_eq!(cpu.y, ram.y);
         assert_eq!(cpu.height, ram.height);
         assert_eq!(cpu.y + cpu.height, process.y);
@@ -533,31 +569,37 @@ mod tests {
     }
 
     #[test]
-    fn resize_grows_and_shrinks_with_a_minimum() {
+    fn resize_moves_the_named_edge_then_falls_back() {
         let area = Rect::new(0, 0, 40, 20);
-        let rect = Rect::new(2, 2, 10, 6);
-        let grown = resize(rect, Dir::Right, area, &[]);
-        assert_eq!(grown, Rect::new(2, 2, 11, 6));
-        let grown = resize(grown, Dir::Down, area, &[]);
-        assert_eq!(grown, Rect::new(2, 2, 11, 7));
-        let shrunk = resize(grown, Dir::Left, area, &[]);
-        assert_eq!(shrunk, Rect::new(2, 2, 10, 7));
-        let shrunk = resize(shrunk, Dir::Up, area, &[]);
-        assert_eq!(shrunk, Rect::new(2, 2, 10, 6));
+        let rect = Rect::new(5, 5, 10, 6);
+        assert_eq!(resize(rect, Dir::Left, area, &[]), Rect::new(4, 5, 11, 6));
+        assert_eq!(resize(rect, Dir::Right, area, &[]), Rect::new(5, 5, 11, 6));
+        assert_eq!(resize(rect, Dir::Up, area, &[]), Rect::new(5, 4, 10, 7));
+        assert_eq!(resize(rect, Dir::Down, area, &[]), Rect::new(5, 5, 10, 7));
 
-        let mut tiny = Rect::new(2, 2, MIN_WIDTH, MIN_HEIGHT);
-        tiny = resize(tiny, Dir::Left, area, &[]);
-        tiny = resize(tiny, Dir::Up, area, &[]);
-        assert_eq!(tiny, Rect::new(2, 2, MIN_WIDTH, MIN_HEIGHT));
+        // A pinned right edge turns Shift+Right into a shrink from the left.
+        let top_right = Rect::new(30, 0, 10, 6);
+        assert_eq!(
+            resize(top_right, Dir::Right, area, &[]),
+            Rect::new(31, 0, 9, 6)
+        );
+        // A pinned top edge turns Shift+Up into a shrink from the bottom.
+        assert_eq!(
+            resize(top_right, Dir::Up, area, &[]),
+            Rect::new(30, 0, 10, 5)
+        );
     }
 
     #[test]
     fn resize_and_move_stop_at_neighbours_and_edges() {
         let area = Rect::new(0, 0, 20, 10);
-        let rect = Rect::new(1, 1, 8, 4);
-        let neighbour = Rect::new(9, 1, 8, 4);
-        // Touching the neighbour's left edge blocks further growth.
-        assert_eq!(resize(rect, Dir::Right, area, &[neighbour]), rect);
+        let rect = Rect::new(1, 1, 10, 4);
+        let neighbour = Rect::new(11, 1, 8, 4);
+        // The neighbour blocks the right edge; the opposite edge shrinks.
+        assert_eq!(
+            resize(rect, Dir::Right, area, &[neighbour]),
+            Rect::new(2, 1, 9, 4)
+        );
         // Moving right is blocked; moving left/up works until the edge.
         assert_eq!(move_rect(rect, 1, 0, area, &[neighbour]), rect);
         let moved = move_rect(rect, -1, 0, area, &[neighbour]);
@@ -567,7 +609,7 @@ mod tests {
         assert_eq!(moved.y, 0);
         // Growth stops at the terminal edge.
         let edge = Rect::new(10, 0, 10, 4);
-        assert_eq!(resize(edge, Dir::Right, area, &[]), edge);
+        assert_eq!(resize(edge, Dir::Right, area, &[]), Rect::new(11, 0, 9, 4));
     }
 
     #[test]

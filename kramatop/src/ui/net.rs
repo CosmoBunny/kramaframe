@@ -12,7 +12,7 @@ use crate::theme::Theme;
 use crate::ui::frame;
 use crate::ui::memory::human_bytes;
 
-/// Formats a byte rate with a per-second suffix: `1536.0` -> `1.5 KiB/s`.
+/// Formats a byte rate with a per-second suffix: `1536.0` -> `1.5     K/s`.
 fn human_rate(bytes_per_sec: f32) -> String {
     let bytes = if bytes_per_sec.is_finite() && bytes_per_sec > 0.0 {
         bytes_per_sec as u64
@@ -203,11 +203,11 @@ mod tests {
 
     #[test]
     fn rate_formatter_appends_per_second() {
-        assert_eq!(human_rate(0.0), "0 B/s");
-        assert_eq!(human_rate(1024.0), "1.0 KiB/s");
-        assert_eq!(human_rate(1536.0), "1.5 KiB/s");
-        assert_eq!(human_rate(f32::NAN), "0 B/s");
-        assert_eq!(human_rate(-4.0), "0 B/s");
+        assert_eq!(human_rate(0.0), "0.0     B/s");
+        assert_eq!(human_rate(1024.0), "1.0     K/s");
+        assert_eq!(human_rate(1536.0), "1.5     K/s");
+        assert_eq!(human_rate(f32::NAN), "0.0     B/s");
+        assert_eq!(human_rate(-4.0), "0.0     B/s");
     }
 
     #[test]
@@ -227,8 +227,8 @@ mod tests {
         };
         let text = render_to_string(&app(net), 60, 10);
         assert!(text.contains("eth0"));
-        assert!(text.contains("1.5 KiB/s"));
-        assert!(text.contains("512 B/s"));
+        assert!(text.contains("1.5     K/s"));
+        assert!(text.contains("512.0   B/s"));
     }
 
     #[test]

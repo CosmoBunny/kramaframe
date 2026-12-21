@@ -3,8 +3,9 @@
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
+use ratatui::style::Style;
 
+use super::bar;
 use crate::app::App;
 use crate::bars;
 use crate::layout::Panel;
@@ -25,24 +26,6 @@ fn put(buf: &mut Buffer, x: u16, y: u16, right: u16, text: &str, style: Style) -
     };
     buf.set_string(x, y, slice, style);
     x + slice.chars().count() as u16
-}
-
-/// Paints a compact block bar: `█` for the filled part, `░` for the rest.
-fn draw_bar(buf: &mut Buffer, x: u16, y: u16, width: u16, value: f32, color: Color, empty: Color) {
-    if width == 0 {
-        return;
-    }
-    let filled = bars::filled_cells(value, width);
-    for i in 0..width {
-        let cell = &mut buf[(x + i, y)];
-        if i < filled {
-            cell.set_symbol("█");
-            cell.set_fg(color);
-        } else {
-            cell.set_symbol("░");
-            cell.set_fg(empty);
-        }
-    }
 }
 
 pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
@@ -110,7 +93,7 @@ fn draw(
         let bar_x = inner.x;
         let bar_right = pct_x.saturating_sub(1);
         if bar_right > bar_x {
-            draw_bar(
+            bar::draw_bar(
                 buf,
                 bar_x,
                 y,
@@ -208,8 +191,8 @@ mod tests {
         let text = render_to_string(&app(populated()), 50, 10);
         assert!(text.contains("NVIDIA RTX"));
         assert!(text.contains("50%"));
-        assert!(text.contains("1.0 GiB"));
-        assert!(text.contains("4.0 GiB"));
+        assert!(text.contains("1.0     G"));
+        assert!(text.contains("4.0     G"));
         assert!(text.contains("55°C"));
         assert!(text.contains("1500 MHz"));
         assert!(text.contains('█'));

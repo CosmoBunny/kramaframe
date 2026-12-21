@@ -6,7 +6,8 @@ use ratatui::style::Color;
 use crate::bars;
 use crate::theme::Theme;
 
-/// Paints a compact block bar: `█` for the filled part, `░` for the rest.
+/// Paints a smooth block bar using eighth-block glyphs:
+/// `█▉▊▋▌▍▎▏` for the filled part and spaces for the rest.
 ///
 /// `value` is clamped to `0..=1`; a width of zero or a position outside
 /// `buf` is a no-op, and a bar crossing the buffer edge is clipped.
@@ -25,16 +26,13 @@ pub fn draw_bar(
     }
 
     let width = width.min(area.right() - x);
-    let filled_cells = bars::filled_cells(value, width);
+    let steps = bars::bar_steps(value, width);
+    const GLYPHS: [&str; 9] = [" ", "▏", "▎", "▍", "▌", "▋", "▊", "▉", "█"];
     for i in 0..width {
+        let part = (steps as i32 - i as i32 * 8).clamp(0, 8) as usize;
         let cell = &mut buf[(x + i, y)];
-        if i < filled_cells {
-            cell.set_symbol("█");
-            cell.set_fg(filled);
-        } else {
-            cell.set_symbol("░");
-            cell.set_fg(empty);
-        }
+        cell.set_symbol(GLYPHS[part]);
+        cell.set_fg(if part > 0 { filled } else { empty });
     }
 }
 
@@ -86,15 +84,24 @@ mod tests {
     fn empty_bar_leaves_every_cell_empty() {
         let mut buf = Buffer::empty(Rect::new(0, 0, 4, 1));
         draw_bar(&mut buf, 0, 0, 4, 0.0, Color::Red, Color::Blue);
-        assert_eq!(row(&buf, 0), "░░░░");
+        assert_eq!(row(&buf, 0), "    ");
         assert!(buf[(3, 0)].fg == Color::Blue);
+    }
+
+    #[test]
+    fn partial_bar_uses_eighth_block_glyphs() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 4, 1));
+        draw_bar(&mut buf, 0, 0, 4, 0.125, Color::Red, Color::Blue);
+        assert_eq!(row(&buf, 0), "▌   ");
+        draw_bar(&mut buf, 0, 0, 4, 0.09, Color::Red, Color::Blue);
+        assert_eq!(row(&buf, 0), "▍   ");
     }
 
     #[test]
     fn partial_bar_rounds_the_filled_width() {
         let mut buf = Buffer::empty(Rect::new(0, 0, 4, 1));
         draw_bar(&mut buf, 0, 0, 4, 0.5, Color::Red, Color::Blue);
-        assert_eq!(row(&buf, 0), "██░░");
+        assert_eq!(row(&buf, 0), "██  ");
     }
 
     #[test]
@@ -104,7 +111,7 @@ mod tests {
         assert_eq!(row(&buf, 0), "████");
 
         draw_bar(&mut buf, 0, 0, 4, f32::NAN, Color::Red, Color::Blue);
-        assert_eq!(row(&buf, 0), "░░░░");
+        assert_eq!(row(&buf, 0), "    ");
     }
 
     #[test]

@@ -683,29 +683,44 @@ impl App {
                 .filter(|rect| rect.width > 0 && rect.height > 0)
                 .collect()
         };
-        // Growth or movement into a neighbour is allowed: set_manual_rect
-        // shifts that neighbour afterwards instead of leaving a gap.
-        others.retain(|other| {
-            let blocked = match dir {
-                Dir::Right => {
-                    other.x >= current.right()
-                        && spans_overlap(other.y, other.bottom(), current.y, current.bottom())
-                }
-                Dir::Left => {
-                    other.right() <= current.x
-                        && spans_overlap(other.y, other.bottom(), current.y, current.bottom())
-                }
-                Dir::Down => {
-                    other.y >= current.bottom()
-                        && spans_overlap(other.x, other.right(), current.x, current.right())
-                }
-                Dir::Up => {
-                    other.bottom() <= current.y
-                        && spans_overlap(other.x, other.right(), current.x, current.right())
-                }
-            };
-            !blocked
-        });
+        // Both edges may move now (the arrow names one, with a fallback to
+        // the opposite edge), so ignore neighbours on either side during the
+        // fit test; set_manual_rect re-packs them afterwards.
+        if resize {
+            others.retain(|other| {
+                let aligned = match dir {
+                    Dir::Left | Dir::Right => {
+                        spans_overlap(other.y, other.bottom(), current.y, current.bottom())
+                    }
+                    Dir::Up | Dir::Down => {
+                        spans_overlap(other.x, other.right(), current.x, current.right())
+                    }
+                };
+                !aligned
+            });
+        } else {
+            others.retain(|other| {
+                let blocked = match dir {
+                    Dir::Right => {
+                        other.x >= current.right()
+                            && spans_overlap(other.y, other.bottom(), current.y, current.bottom())
+                    }
+                    Dir::Left => {
+                        other.right() <= current.x
+                            && spans_overlap(other.y, other.bottom(), current.y, current.bottom())
+                    }
+                    Dir::Down => {
+                        other.y >= current.bottom()
+                            && spans_overlap(other.x, other.right(), current.x, current.right())
+                    }
+                    Dir::Up => {
+                        other.bottom() <= current.y
+                            && spans_overlap(other.x, other.right(), current.x, current.right())
+                    }
+                };
+                !blocked
+            });
+        }
         let next = if resize {
             layout::resize(current, dir, area, &others)
         } else {
@@ -1085,7 +1100,7 @@ impl App {
                         let value = cpu::row_value(&values.cpu_cores, rows, row);
                         hash.u32(bars::percent(value));
                         hash.u32(u32::from(bar::level_index(value)));
-                        hash.u32(u32::from(bars::filled_cells(value, bar_width)));
+                        hash.u32(u32::from(bars::bar_steps(value, bar_width)));
                     }
                 }
             }
@@ -1111,7 +1126,7 @@ impl App {
                     if name != "CACHE" {
                         hash.u32(u32::from(bar::level_index(value)));
                     }
-                    hash.u32(u32::from(bars::filled_cells(value, width)));
+                    hash.u32(u32::from(bars::bar_steps(value, width)));
                 }
             }
         }
@@ -1127,7 +1142,7 @@ impl App {
                 hash.u32(bars::percent(usage));
                 if inner.height > 1 {
                     let width = inner.width.saturating_sub(5);
-                    hash.u32(u32::from(bars::filled_cells(usage, width)));
+                    hash.u32(u32::from(bars::bar_steps(usage, width)));
                 }
             }
         }
@@ -2023,7 +2038,7 @@ mod tests {
             let b = (step + 1) as f32 / 10_000.0;
             (crate::bars::percent(a) == crate::bars::percent(b)
                 && crate::ui::bar::level_index(a) == crate::ui::bar::level_index(b)
-                && crate::bars::filled_cells(a, width) != crate::bars::filled_cells(b, width))
+                && crate::bars::bar_steps(a, width) != crate::bars::bar_steps(b, width))
             .then_some((a, b))
         });
         let (a, b) = pair.expect("a bar boundary should fall inside a percent");
@@ -2069,7 +2084,7 @@ mod tests {
         app.handle_key_event(key(KeyCode::Up, KeyModifiers::SHIFT));
         app.handle_key_event(key(KeyCode::Up, KeyModifiers::SHIFT));
         let before = app.panel_rect(Panel::Cpu);
-        assert_eq!(before.height, 12);
+        assert!(before.height > 20);
         app.resize(Rect::new(0, 0, 60, 20));
         let after = app.panel_rect(Panel::Cpu);
         assert!(after.height < before.height);

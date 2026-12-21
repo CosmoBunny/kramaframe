@@ -94,12 +94,12 @@ pub fn percent(value: f32) -> u32 {
     (sanitize(value) * 100.0).round() as u32
 }
 
-/// Filled cells of a block bar of `width` cells, matching `ui::bar`.
-pub fn filled_cells(value: f32, width: u16) -> u16 {
+/// Eighth-block steps of a bar of `width` cells: 8 steps per cell.
+pub fn bar_steps(value: f32, width: u16) -> u16 {
     if width == 0 {
         return 0;
     }
-    (sanitize(value) * f32::from(width)).round() as u16
+    (sanitize(value) * f32::from(width) * 8.0).round() as u16
 }
 
 fn ratio(used: u64, total: u64) -> f32 {
@@ -142,10 +142,10 @@ mod tests {
         assert_eq!(percent(0.604), 60);
         assert_eq!(percent(0.606), 61);
         assert_eq!(percent(f32::NAN), 0);
-        assert_eq!(filled_cells(0.5, 4), 2);
-        assert_eq!(filled_cells(0.5, 0), 0);
-        assert_eq!(filled_cells(2.0, 4), 4);
-        assert_eq!(filled_cells(f32::INFINITY, 4), 0);
+        assert_eq!(bar_steps(0.5, 4), 16);
+        assert_eq!(bar_steps(0.5, 0), 0);
+        assert_eq!(bar_steps(2.0, 4), 32);
+        assert_eq!(bar_steps(f32::INFINITY, 4), 0);
     }
 
     #[test]

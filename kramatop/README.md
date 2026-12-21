@@ -43,7 +43,7 @@ cargo build --release -p kramatop
 | `t` | Cycle theme. |
 | `g` | Cycle graph style (braille, eighths, quadrants, legacy). |
 | `Alt`+arrows | Move focus to the nearest panel in that direction. |
-| `Shift`+arrows | Resize the focused panel (one cell per press). |
+| `Shift`+arrows | Move the named border one cell; if it is pinned, the opposite edge moves instead. |
 | `Shift+Alt`+arrows | Move the focused panel one cell. |
 | `x` | Close the focused panel. |
 | `Enter` | Run the focused panel's action (detail/graph toggle, or menu for processes). |
@@ -64,8 +64,10 @@ contextual `[action]` button bottom-right.
 
 CPU, RAM/swap/cache and GPU bars ease from the previous sample to the new one
 over one refresh interval, so their transition speed follows `-`/`+`
-(100 ms to 5 s). Bar labels are eased from the same values so numbers and bars
-stay in sync.
+(100 ms to 5 s). Blocks use eighth-step glyphs (`█▉▊▋▌▍▎▏`) for smooth fills,
+and labels are eased from the same values so numbers and bars stay in sync.
+Memory sizes and network rates use aligned `K`/`M`/`G`/`T` columns
+(`43.4    K`, `222.4   M`) instead of `KiB`/`MiB` suffixes.
 
 ## How it stays light
 

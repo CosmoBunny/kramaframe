@@ -14,24 +14,21 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 
 /// Binary unit suffixes, from bytes to gibibytes.
-const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
+const UNITS: [&str; 5] = ["B", "K", "M", "G", "T"];
 
-/// Writes a byte count with binary units: `1024` -> `1.0 KiB`.
+/// Writes a byte count with binary units: `1024` -> `1.0     K`.
 pub(crate) fn write_human_bytes<W: fmt::Write>(out: &mut W, bytes: u64) -> fmt::Result {
-    if bytes < 1024 {
-        return write!(out, "{bytes} B");
-    }
-
     let mut value = bytes as f64;
     let mut unit = 0;
     while value >= 1024.0 && unit + 1 < UNITS.len() {
         value /= 1024.0;
         unit += 1;
     }
-    write!(out, "{value:.1} {}", UNITS[unit])
+    // Fixed-width value/unit columns: `43.4    K`, `222.4   M`.
+    write!(out, "{value:<6.1}{:>3}", UNITS[unit])
 }
 
-/// Formats a byte count with binary units: `1024` -> `1.0 KiB`.
+/// Formats a byte count with binary units: `1024` -> `1.0     K`.
 pub(crate) fn human_bytes(bytes: u64) -> String {
     let mut out = String::new();
     let _ = write_human_bytes(&mut out, bytes);
@@ -238,12 +235,12 @@ mod tests {
 
     #[test]
     fn byte_formatter_uses_binary_units() {
-        assert_eq!(human_bytes(0), "0 B");
-        assert_eq!(human_bytes(512), "512 B");
-        assert_eq!(human_bytes(1024), "1.0 KiB");
-        assert_eq!(human_bytes(1536), "1.5 KiB");
-        assert_eq!(human_bytes(1024 * 1024), "1.0 MiB");
-        assert_eq!(human_bytes(3 * 1024 * 1024 * 1024), "3.0 GiB");
+        assert_eq!(human_bytes(0), "0.0     B");
+        assert_eq!(human_bytes(512), "512.0   B");
+        assert_eq!(human_bytes(1024), "1.0     K");
+        assert_eq!(human_bytes(1536), "1.5     K");
+        assert_eq!(human_bytes(1024 * 1024), "1.0     M");
+        assert_eq!(human_bytes(3 * 1024 * 1024 * 1024), "3.0     G");
     }
 
     #[test]
@@ -251,7 +248,7 @@ mod tests {
         let text = render_to_string(&app(MemorySnapshot::default()), 40, 12);
         assert!(text.contains("RAM"));
         assert!(text.contains("SWAP"));
-        assert!(text.contains("0 B"));
+        assert!(text.contains("0.0     B"));
     }
 
     #[test]
@@ -264,9 +261,9 @@ mod tests {
             cached: 0,
         };
         let text = render_to_string(&app(memory), 60, 12);
-        assert!(text.contains("2.0 GiB"));
-        assert!(text.contains("8.0 GiB"));
-        assert!(text.contains("512.0 MiB"));
+        assert!(text.contains("2.0     G"));
+        assert!(text.contains("8.0     G"));
+        assert!(text.contains("512.0   M"));
         assert!(text.contains("25%"));
     }
 
@@ -288,8 +285,8 @@ mod tests {
     #[test]
     fn tall_panel_uses_extra_rows_for_bars() {
         let text = render_to_string(&app(MemorySnapshot::default()), 40, 12);
-        // Nine rows below the two labels are filled with empty-bar blocks.
-        assert!(text.matches('░').count() > 8);
+        // Empty bars are padded with spaces after their labels.
+        assert!(text.matches(' ').count() > 8);
     }
 
     #[test]
