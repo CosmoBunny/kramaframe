@@ -24,6 +24,9 @@ cargo build --release -p kramatop
 | `--interval MS` | Sampling/refresh interval in milliseconds. |
 | `--no-animation` | Disable panel animations (static rendering). |
 | `--theme N` | Select a color theme by index. |
+| `--config PATH` | Config/session file (default `$XDG_CONFIG_HOME/kramatop/config.toml`). |
+| `--no-session` | Do not load or save the session layout. |
+| `--reset-layout` | Ignore the saved session and start from the default tiling. |
 | `-h`, `--help` | Print help. |
 | `-V`, `--version` | Print version. |
 
@@ -43,20 +46,20 @@ cargo build --release -p kramatop
 | `t` | Cycle theme. |
 | `g` | Cycle graph style (braille, eighths, quadrants, legacy). |
 | `Alt`+arrows | Move focus to the nearest panel in that direction. |
-| `Shift`+arrows | Move the named border one cell; if it is pinned, the opposite edge moves instead. |
-| `Shift+Alt`+arrows | Move the focused panel one cell. |
+| `Shift`+arrows | Move the named border one cell; if it is pinned, the opposite shared border moves instead. |
+| `Shift+Alt`+arrows | Swap the focused panel with its neighbour in that direction. |
 | `x` | Close the focused panel. |
 | `Enter` | Run the focused panel's action (detail/graph toggle, or menu for processes). |
-| `r` | Reset a manual arrangement back to automatic tiling. |
-| Mouse | Click to focus, click `[X]` to close, click `[action]` to toggle, drag edges/corners to resize, drag inside to move. |
+| `r` | Reset the layout to the balanced default tiling. |
+| Mouse | Click to focus, click `[X]` to close, click `[action]` to toggle, drag borders/corners to resize, drag the body onto another panel to swap. |
 | `q`, `Ctrl-C` | Quit. |
 | `↑`/`↓`, `Enter` | Navigate and toggle inside the menu. |
 
-Panels tile into an adaptive grid (1 = full width, 2 = side by side,
-3 = two on top and one below, 4 = 2x2) and reflow with an animated
-shrink/grow when one is toggled. The first resize or move switches to a
-free-form arrangement where boxes stay inside the terminal, cannot overlap
-their neighbours, and stay edge-to-edge when resized or moved. The focused
+Panels are arranged by a dynamic tiling tree: every split holds a ratio, so
+the visible panels always fill the terminal exactly, with no gaps or
+overlaps, at any size. The default is modules above and the process table
+below (4 modules form a 2x2 grid, narrow terminals stack vertically), but
+`Shift`+arrows, mouse border drags and swaps reshape it freely. The focused
 panel's title marker animates through `▁▂▃▄▅▆▇█` and drains back down when
 focus moves elsewhere; its border uses the accent color.
 Each panel box carries its title, an `[X]` close button top-right and a
@@ -68,6 +71,14 @@ over one refresh interval, so their transition speed follows `-`/`+`
 and labels are eased from the same values so numbers and bars stay in sync.
 Memory sizes and network rates use aligned `K`/`M`/`G`/`T` columns
 (`43.4    K`, `222.4   M`) instead of `KiB`/`MiB` suffixes.
+
+## Session layout
+
+The layout, visible panels and focused panel are saved to
+`$XDG_CONFIG_HOME/kramatop/config.toml` (or `~/.config/kramatop/config.toml`)
+and restored on the next launch. Splits store ratios, so a session adapts to a
+different terminal size. Delete the file, pass `--reset-layout`, or use
+`--no-session` to start fresh.
 
 ## How it stays light
 
@@ -86,10 +97,11 @@ kramatop/
 │   ├── app.rs           # state, panel composition, focus/layout, mouse/keys, frame signature
 │   ├── animator.rs      # kramaframe timelines: layout tween, panel fades, overlays, bars
 │   ├── bars.rs          # eased bar values driven by the refresh interval
-│   ├── config.rs        # runtime options
+│   ├── config.rs        # runtime options and session persistence
 │   ├── fmt.rs           # allocation-free label formatting
 │   ├── history.rs       # ring buffers feeding the graphs
-│   ├── layout.rs        # panel set, adaptive tiling, resize/move/drag clamping
+│   ├── layout.rs        # panel set and modes
+│   │   └── tree.rs      # dynamic tiling tree: splits, ratios, swaps, session encoding
 │   ├── theme.rs         # color themes and fading
 │   ├── metrics/
 │   │   ├── mod.rs       # snapshot types and the Metrics trait

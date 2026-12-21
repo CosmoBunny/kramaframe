@@ -1,6 +1,10 @@
-//! Runtime options resolved from CLI flags and defaults.
+//! Runtime options resolved from CLI flags and defaults, plus the saved
+//! session layout.
 
+use std::path::PathBuf;
 use std::time::Duration;
+
+use crate::layout::{Mode, Panel, PanelSet, Tiling};
 
 /// How history graphs are drawn, cycled with `g`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -54,6 +58,123 @@ impl Default for Config {
             animations: true,
             theme_index: 0,
             graph_style: GraphStyle::default(),
+        }
+    }
+}
+
+/// The parts of a run worth restoring: which panels are on and how they tile.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Session {
+    pub panels: PanelSet,
+    pub tiling: Tiling,
+    pub focused: Panel,
+}
+
+impl Session {
+    /// Line-based file form, easy to read and edit by hand.
+    pub fn encode(&self) -> String {
+        let panels: Vec<String> = self
+            .panels
+            .entries()
+            .into_iter()
+            .map(|(panel, mode)| format!("{}:{}", panel.name(), mode.name()))
+            .collect();
+        format!(
+            "# kramatop session - delete this file to start fresh\n\
+             layout = \"{}\"\n\
+             panels = \"{}\"\n\
+             focus = \"{}\"\n",
+            self.tiling.encode(),
+            panels.join(","),
+            self.focused.name()
+        )
+    }
+
+    /// Parses [`Session::encode`]. Unknown keys are ignored; a layout that
+    /// does not match the saved panels falls back to the default tiling.
+    pub fn decode(text: &str) -> Option<Self> {
+        let mut layout = None;
+        let mut panels = None;
+        let mut focus = None;
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let value = value.trim().trim_matches('"');
+            match key.trim() {
+                "layout" => layout = Tiling::decode(value),
+                "panels" => panels = decode_panels(value),
+                "focus" => focus = Panel::parse(value),
+                _ => {}
+            }
+        }
+        let panels = panels?;
+        let tiling = layout
+            .filter(|tree| tree.matches(&panels))
+            .unwrap_or_else(|| Tiling::default_for(&panels, false));
+        let focused = focus
+            .filter(|panel| panels.is_shown(*panel))
+            .or_else(|| panels.entries().first().map(|(panel, _)| *panel))?;
+        Some(Self {
+            panels,
+            tiling,
+            focused,
+        })
+    }
+}
+
+fn decode_panels(value: &str) -> Option<PanelSet> {
+    let mut set = PanelSet::empty();
+    if value.trim().is_empty() {
+        return Some(set);
+    }
+    for entry in value.split(',') {
+        let (panel, mode) = entry.trim().split_once(':')?;
+        set.set(Panel::parse(panel.trim())?, Mode::parse(mode.trim())?);
+    }
+    Some(set)
+}
+
+/// Default location: `$XDG_CONFIG_HOME/kramatop/config.toml`, else
+/// `~/.config/kramatop/config.toml`.
+pub fn default_session_path() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+    Some(base.join("kramatop").join("config.toml"))
+}
+
+/// Reads and writes the session file. A `None` path disables persistence.
+#[derive(Clone, Debug, Default)]
+pub struct SessionStore {
+    path: Option<PathBuf>,
+}
+
+impl SessionStore {
+    pub fn new(path: Option<PathBuf>) -> Self {
+        Self { path }
+    }
+
+    pub fn load(&self) -> Option<Session> {
+        let text = std::fs::read_to_string(self.path.as_deref()?).ok()?;
+        Session::decode(&text)
+    }
+
+    /// Writes atomically so a crash never leaves a half-written session.
+    pub fn save(&self, session: &Session) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let temp = path.with_extension("toml.tmp");
+        if std::fs::write(&temp, session.encode()).is_ok() {
+            let _ = std::fs::rename(&temp, path);
         }
     }
 }

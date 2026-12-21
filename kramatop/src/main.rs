@@ -11,6 +11,7 @@ mod metrics;
 mod theme;
 mod ui;
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use clap::Parser;
@@ -26,7 +27,7 @@ use ratatui::crossterm::terminal::{
 use ratatui::layout::Rect;
 
 use crate::app::App;
-use crate::config::Config;
+use crate::config::{Config, SessionStore, default_session_path};
 use crate::metrics::default_backend;
 
 /// A lightweight terminal system monitor.
@@ -42,6 +43,15 @@ struct Cli {
     /// Palette index (see --help).
     #[arg(long, value_name = "N")]
     theme: Option<usize>,
+    /// Config/session file (default: ~/.config/kramatop/config.toml).
+    #[arg(long, value_name = "PATH")]
+    config: Option<PathBuf>,
+    /// Do not load or save the session layout.
+    #[arg(long)]
+    no_session: bool,
+    /// Ignore the saved session for this run and start from the default tiling.
+    #[arg(long)]
+    reset_layout: bool,
 }
 
 impl Cli {
@@ -59,15 +69,21 @@ impl Cli {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let config = Cli::parse().into_config();
-    let app = App::new(default_backend(), config);
+    let cli = Cli::parse();
+    let session_path = cli.config.clone().or_else(default_session_path);
+    let store = SessionStore::new(if cli.no_session { None } else { session_path });
+    let reset_layout = cli.reset_layout;
+    let mut app = App::new(default_backend(), cli.into_config());
+    if !reset_layout && let Some(session) = store.load() {
+        app.restore_session(session);
+    }
 
     enable_raw_mode()?;
     let mut stdout = std::io::stdout();
     execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
 
-    let result = run(&mut terminal, app);
+    let result = run(&mut terminal, app, &store);
 
     execute!(
         terminal.backend_mut(),
@@ -83,14 +99,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// Frame/tick period of the event loop.
 const TICK_RATE: Duration = Duration::from_millis(16);
 
+/// Minimum gap between session writes while the layout keeps changing.
+const SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
+
 fn run(
     terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
     mut app: App,
+    store: &SessionStore,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let tick_rate = TICK_RATE;
     let size = terminal.size()?;
     app.resize(Rect::new(0, 0, size.width, size.height));
     let mut last = Instant::now();
+    let mut last_save = Instant::now();
     let mut last_signature = None;
 
     while !app.quit() {
@@ -121,7 +142,15 @@ fn run(
             app.tick(dt);
             last = Instant::now();
         }
+
+        // Debounced session save: at most a few writes per second while a
+        // resize drag is running, and one final save on exit.
+        if app.take_session_dirty() && last_save.elapsed() >= SAVE_DEBOUNCE {
+            store.save(&app.session());
+            last_save = Instant::now();
+        }
     }
+    store.save(&app.session());
 
     Ok(())
 }

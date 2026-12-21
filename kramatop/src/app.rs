@@ -10,9 +10,9 @@ use ratatui::layout::Rect;
 
 use crate::animator::Animator;
 use crate::bars::{self, BarValues, Bars};
-use crate::config::Config;
+use crate::config::{Config, Session};
 use crate::history::History;
-use crate::layout::{self, Dir, Edges, Mode, PANEL_COUNT, Panel, PanelSet};
+use crate::layout::{self, Dir, Edges, Mode, PANEL_COUNT, Panel, PanelSet, Tiling};
 use crate::metrics::{Metrics, SystemSnapshot};
 use crate::theme::Theme;
 use crate::ui::{bar, cpu, frame, memory};
@@ -24,9 +24,11 @@ pub const INTERVALS: [u64; 7] = [100, 200, 250, 500, 1000, 2000, 5000];
 #[derive(Clone, Copy)]
 struct Drag {
     panel: Panel,
-    start_rect: Rect,
     start_mouse: (u16, u16),
     edges: Edges,
+    /// Split ratios when the drag started, so mouse movement is absolute.
+    base_x: Option<f32>,
+    base_y: Option<f32>,
 }
 
 /// All mutable state of a kramatop session.
@@ -47,9 +49,12 @@ pub struct App {
     /// Smoothed bar values: previous/next targets and the current frame.
     bars: Bars,
     displayed: BarValues,
-    /// User-arranged panel rects; `manual` switches off automatic tiling.
-    manual: bool,
-    manual_rects: [Rect; PANEL_COUNT],
+    /// Dynamic tiling tree; rects are always derived from it.
+    tiling: Tiling,
+    /// Whether the user (or a restored session) replaced the balanced tree.
+    custom_layout: bool,
+    /// Whether the session file needs a rewrite after a layout change.
+    session_dirty: bool,
     focused: Panel,
     drag: Option<Drag>,
     history: History,
@@ -100,6 +105,7 @@ impl App {
             config,
             snapshot,
             animator,
+            tiling: Tiling::default_for(&panels, false),
             panels,
             area: Rect::default(),
             from: [Rect::default(); PANEL_COUNT],
@@ -108,8 +114,8 @@ impl App {
             visible,
             bars,
             displayed,
-            manual: false,
-            manual_rects: [Rect::default(); PANEL_COUNT],
+            custom_layout: false,
+            session_dirty: false,
             focused: Panel::Process,
             drag: None,
             history,
@@ -128,43 +134,30 @@ impl App {
             return;
         }
         let first = self.area.width == 0 || self.area.height == 0;
-        let old_body = layout::screen(self.area).body;
         self.area = area;
         let body = layout::screen(area).body;
 
-        let mut manual_snap = self.manual;
-        let target = if self.manual {
-            self.scale_manual(old_body, body);
-            if self.manual_valid(body) {
-                self.manual_targets()
-            } else {
-                // Too small to keep the arrangement; fall back to tiling.
-                self.manual = false;
-                manual_snap = false;
-                layout::tile(body, &self.panels)
-            }
-        } else {
-            layout::tile(body, &self.panels)
-        };
+        // Ratios are relative, so the same tree adapts to any terminal size.
+        // The very first size also picks the narrow/wide default arrangement,
+        // unless a session or the user already chose one.
+        if first && !self.custom_layout {
+            self.tiling = Tiling::default_for(&self.panels, body.width < 80);
+        }
+        self.tiling = self.tiling.reconcile(&self.panels, body.width < 80, body);
+        let target = self.tiling.rects(body);
 
-        if manual_snap {
+        if first || !self.animator.is_running() {
+            // Nothing to animate from: snap to the new tiling.
             self.from = target;
-            self.to = target;
             self.rects = target;
         } else {
-            if first || !self.animator.is_running() {
-                // Nothing to animate from: snap to the new tiling.
-                self.from = target;
-                self.rects = target;
-            } else {
-                // Mid-animation: continue from where the panels are.
-                self.from = self.rects;
-                self.animator.retarget_layout();
-            }
-            self.to = target;
-            self.anchor_hidden();
-            self.update_rects();
+            // Mid-animation: continue from where the panels are.
+            self.from = self.rects;
+            self.animator.retarget_layout();
         }
+        self.to = target;
+        self.anchor_hidden();
+        self.update_rects();
     }
 
     /// Advances animations and samples metrics when the interval elapsed.
@@ -228,13 +221,9 @@ impl App {
     /// Re-tiles after a panel change, starting the animations from the
     /// current on-screen rects so mid-flight toggles never snap.
     fn retarget(&mut self) {
-        let target = layout::tile(layout::screen(self.area).body, &self.panels);
-        self.animate_to_targets(target);
-    }
-
-    /// Retargets to the user-arranged rects instead of the automatic tiling.
-    fn retarget_manual(&mut self) {
-        let target = self.manual_targets();
+        let body = self.body();
+        self.tiling = self.tiling.reconcile(&self.panels, body.width < 80, body);
+        let target = self.tiling.rects(body);
         self.animate_to_targets(target);
     }
 
@@ -262,166 +251,6 @@ impl App {
 
     fn body(&self) -> Rect {
         layout::screen(self.area).body
-    }
-
-    /// Target rects for the current panel set in manual mode.
-    fn manual_targets(&self) -> [Rect; PANEL_COUNT] {
-        let mut target = [Rect::default(); PANEL_COUNT];
-        for panel in Panel::ALL {
-            if self.panels.is_shown(panel) {
-                target[panel.index()] = self.manual_rects[panel.index()];
-            }
-        }
-        target
-    }
-
-    /// Rects of the other visible panels, used as obstacles.
-    fn other_rects(&self, exclude: Panel) -> Vec<Rect> {
-        Panel::ALL
-            .iter()
-            .copied()
-            .filter(|panel| *panel != exclude && self.panels.is_shown(*panel))
-            .map(|panel| self.manual_rects[panel.index()])
-            .filter(|rect| rect.width > 0 && rect.height > 0)
-            .collect()
-    }
-
-    /// Switches to manual layout, seeded from the current targets so the
-    /// first resize or move starts from the tiled arrangement.
-    fn begin_manual(&mut self) {
-        if self.manual {
-            return;
-        }
-        self.manual = true;
-        for panel in Panel::ALL {
-            self.manual_rects[panel.index()] = if self.panels.is_shown(panel) {
-                self.to[panel.index()]
-            } else {
-                Rect::default()
-            };
-        }
-        // Snap any running layout tween to its target.
-        self.from = self.to;
-        self.rects = self.to;
-    }
-
-    fn set_manual_rect(&mut self, panel: Panel, rect: Rect) {
-        let old = self.manual_rects[panel.index()];
-        let area = self.body();
-        let mut rect = rect;
-        // A resize at the terminal edge becomes a resize of the opposite
-        // (internal) edge: the outer bound stays put and the neighbour takes
-        // the space, so boxes still tile the whole screen. Moves are left
-        // alone so a panel can leave the edge.
-        let resizing = rect.width != old.width || rect.height != old.height;
-        if resizing && old.right() == area.right() && rect.right() < old.right() {
-            let shift = area.right() - rect.right();
-            rect.x += shift;
-        }
-        if resizing && old.x == area.x && rect.x > old.x {
-            let width = rect.width;
-            rect.x = old.x;
-            rect.width = width;
-        }
-        if resizing && old.bottom() == area.bottom() && rect.bottom() < old.bottom() {
-            let shift = area.bottom() - rect.bottom();
-            rect.y += shift;
-        }
-        if resizing && old.y == area.y && rect.y > old.y {
-            let height = rect.height;
-            rect.y = old.y;
-            rect.height = height;
-        }
-
-        let mut rects = self.manual_rects;
-        rects[panel.index()] = rect;
-        // Panels in the same row share a height; panels in the same column
-        // share a width. Resizing one edge resizes that whole strip.
-        if rect.height != old.height {
-            for other in Panel::ALL {
-                if other == panel || !self.panels.is_shown(other) {
-                    continue;
-                }
-                let sibling = rects[other.index()];
-                if spans_overlap(sibling.y, sibling.bottom(), old.y, old.bottom()) {
-                    rects[other.index()] = Rect {
-                        y: rect.y,
-                        height: rect.height,
-                        ..sibling
-                    };
-                }
-            }
-        }
-        if rect.width != old.width {
-            for other in Panel::ALL {
-                if other == panel || !self.panels.is_shown(other) {
-                    continue;
-                }
-                let sibling = rects[other.index()];
-                if spans_overlap(sibling.x, sibling.right(), old.x, old.right()) {
-                    rects[other.index()] = Rect {
-                        x: rect.x,
-                        width: rect.width,
-                        ..sibling
-                    };
-                }
-            }
-        }
-        pack_rects(&mut rects, panel, old, rect, area, &self.panels);
-        if !valid_rects(&rects, area, &self.panels) {
-            return;
-        }
-        self.manual_rects = rects;
-        let target = self.manual_targets();
-        self.from = target;
-        self.to = target;
-        self.rects = target;
-    }
-
-    fn scale_manual(&mut self, from: Rect, to: Rect) {
-        if from.width == 0 || from.height == 0 || to.width == 0 || to.height == 0 {
-            return;
-        }
-        for panel in Panel::ALL {
-            let rect = self.manual_rects[panel.index()];
-            if rect.width == 0 || rect.height == 0 {
-                continue;
-            }
-            let x = to.x as u32
-                + rect.x.saturating_sub(from.x) as u32 * to.width as u32 / from.width as u32;
-            let y = to.y as u32
-                + rect.y.saturating_sub(from.y) as u32 * to.height as u32 / from.height as u32;
-            let min_w = layout::MIN_WIDTH.min(to.width) as u32;
-            let min_h = layout::MIN_HEIGHT.min(to.height) as u32;
-            let w = (rect.width as u32 * to.width as u32 / from.width as u32)
-                .max(min_w)
-                .min(to.width as u32);
-            let h = (rect.height as u32 * to.height as u32 / from.height as u32)
-                .max(min_h)
-                .min(to.height as u32);
-            let x = x.min(to.right() as u32 - w);
-            let y = y.min(to.bottom() as u32 - h);
-            self.manual_rects[panel.index()] = Rect::new(x as u16, y as u16, w as u16, h as u16);
-        }
-    }
-
-    fn manual_valid(&self, area: Rect) -> bool {
-        valid_rects(&self.manual_rects, area, &self.panels)
-    }
-
-    /// Picks a spot for a newly shown panel in manual mode.
-    fn place_manual(&mut self, panel: Panel) -> bool {
-        let area = self.body();
-        let others = self.other_rects(panel);
-        let last = self.manual_rects[panel.index()];
-        let tiled = layout::tile(area, &self.panels)[panel.index()];
-        for candidate in [last, tiled] {
-            if layout::fits(candidate, area, &others) {
-                self.manual_rects[panel.index()] = candidate;
-                return true;
-            }
-        }
-        false
     }
 
     /// Moves focus and plays the title focus bar forward/backward.
@@ -578,17 +407,9 @@ impl App {
         if was_shown == now_shown {
             return;
         }
-        if self.manual {
-            if now_shown && !self.place_manual(panel) {
-                // No free spot for the panel: fall back to automatic tiling.
-                self.manual = false;
-                self.retarget();
-            } else {
-                self.retarget_manual();
-            }
-        } else {
-            self.retarget();
-        }
+        self.custom_layout = true;
+        self.session_dirty = true;
+        self.retarget();
         self.metrics
             .set_gpu_active(self.panels.is_shown(Panel::Gpu));
         if !now_shown && self.focused == panel {
@@ -660,95 +481,43 @@ impl App {
         }
     }
 
-    /// Resizes or moves the focused panel by one cell.
+    /// Resizes or moves the focused panel by one cell. Resizing moves the
+    /// shared split boundary; moving swaps the panel with its neighbour.
     fn step_focused(&mut self, resize: bool, dir: Dir) {
         let panel = self.focused;
         if !self.panels.is_shown(panel) {
             return;
         }
-        let current = if self.manual {
-            self.manual_rects[panel.index()]
-        } else {
-            self.to[panel.index()]
-        };
         let area = self.body();
-        let mut others: Vec<Rect> = if self.manual {
-            self.other_rects(panel)
+        let changed = if resize {
+            self.tiling.adjust_boundary(panel, dir, 1, area, None)
+        } else if let Some(neighbor) = self.tiling.neighbor(panel, dir, area) {
+            self.tiling.swap(panel, neighbor)
         } else {
-            Panel::ALL
-                .iter()
-                .copied()
-                .filter(|other| *other != panel && self.panels.is_shown(*other))
-                .map(|other| self.to[other.index()])
-                .filter(|rect| rect.width > 0 && rect.height > 0)
-                .collect()
+            false
         };
-        // Both edges may move now (the arrow names one, with a fallback to
-        // the opposite edge), so ignore neighbours on either side during the
-        // fit test; set_manual_rect re-packs them afterwards.
-        if resize {
-            others.retain(|other| {
-                let aligned = match dir {
-                    Dir::Left | Dir::Right => {
-                        spans_overlap(other.y, other.bottom(), current.y, current.bottom())
-                    }
-                    Dir::Up | Dir::Down => {
-                        spans_overlap(other.x, other.right(), current.x, current.right())
-                    }
-                };
-                !aligned
-            });
-        } else {
-            others.retain(|other| {
-                let blocked = match dir {
-                    Dir::Right => {
-                        other.x >= current.right()
-                            && spans_overlap(other.y, other.bottom(), current.y, current.bottom())
-                    }
-                    Dir::Left => {
-                        other.right() <= current.x
-                            && spans_overlap(other.y, other.bottom(), current.y, current.bottom())
-                    }
-                    Dir::Down => {
-                        other.y >= current.bottom()
-                            && spans_overlap(other.x, other.right(), current.x, current.right())
-                    }
-                    Dir::Up => {
-                        other.bottom() <= current.y
-                            && spans_overlap(other.x, other.right(), current.x, current.right())
-                    }
-                };
-                !blocked
-            });
+        if changed {
+            self.custom_layout = true;
+            self.session_dirty = true;
+            self.retarget();
         }
-        let next = if resize {
-            layout::resize(current, dir, area, &others)
-        } else {
-            let (dx, dy) = match dir {
-                Dir::Left => (-1, 0),
-                Dir::Right => (1, 0),
-                Dir::Up => (0, -1),
-                Dir::Down => (0, 1),
-            };
-            layout::move_rect(current, dx, dy, area, &others)
-        };
-        if next == current {
-            return;
-        }
-        self.begin_manual();
-        self.set_manual_rect(panel, next);
     }
 
     fn reset_layout(&mut self) {
-        self.manual = false;
+        self.tiling = Tiling::default_for(&self.panels, self.body().width < 80);
+        self.custom_layout = true;
         self.drag = None;
+        self.session_dirty = true;
         self.retarget();
     }
 
     /// Handles a mouse event: clicks on buttons, focus and drag resize/move.
     pub fn handle_mouse(&mut self, mouse: MouseEvent) {
-        if matches!(mouse.kind, MouseEventKind::Up(MouseButton::Left)) {
-            self.drag = None;
+        if matches!(mouse.kind, MouseEventKind::Up(MouseButton::Left))
+            && let Some(drag) = self.drag.take()
+            && drag.edges.is_empty()
+        {
+            self.swap_at(drag.panel, mouse.column, mouse.row);
         }
         if self.menu_open || self.show_help {
             return;
@@ -796,23 +565,42 @@ impl App {
             }
 
             self.set_focus(panel);
-            self.begin_manual();
-            let rect = self.manual_rects[panel.index()];
-            let left = x == rect.x;
-            let right = x == rect.right().saturating_sub(1);
-            let top = y == rect.y;
-            let bottom = y == rect.bottom().saturating_sub(1);
+            let rect = self.panel_rect(panel);
+            let area = self.body();
+            // Only adjustable shared borders start a resize; a locked outer
+            // edge behaves like the panel body (drag to swap).
+            let left = x == rect.x && self.tiling.has_boundary(panel, Dir::Left, area);
+            let right = x == rect.right().saturating_sub(1)
+                && self.tiling.has_boundary(panel, Dir::Right, area);
+            let top = y == rect.y && self.tiling.has_boundary(panel, Dir::Up, area);
+            let bottom = y == rect.bottom().saturating_sub(1)
+                && self.tiling.has_boundary(panel, Dir::Down, area);
             let edges = Edges {
                 left,
                 right,
                 top: top && (left || right),
                 bottom,
             };
+            let base_x = if left {
+                self.tiling.boundary_ratio(panel, Dir::Left, area)
+            } else if right {
+                self.tiling.boundary_ratio(panel, Dir::Right, area)
+            } else {
+                None
+            };
+            let base_y = if top {
+                self.tiling.boundary_ratio(panel, Dir::Up, area)
+            } else if bottom {
+                self.tiling.boundary_ratio(panel, Dir::Down, area)
+            } else {
+                None
+            };
             self.drag = Some(Drag {
                 panel,
-                start_rect: rect,
                 start_mouse: (x, y),
                 edges,
+                base_x,
+                base_y,
             });
             return;
         }
@@ -826,58 +614,50 @@ impl App {
             self.drag = None;
             return;
         }
-        let current = self.manual_rects[drag.panel.index()];
         let area = self.body();
         let dx = i32::from(x) - i32::from(drag.start_mouse.0);
         let dy = i32::from(y) - i32::from(drag.start_mouse.1);
-        let start = drag.start_rect;
-        let others: Vec<Rect> = self
-            .other_rects(drag.panel)
-            .into_iter()
-            .filter(|other| {
-                let grow_right = drag.edges.right
-                    && dx > 0
-                    && other.x >= start.right()
-                    && spans_overlap(other.y, other.bottom(), start.y, start.bottom());
-                let grow_left = drag.edges.left
-                    && dx < 0
-                    && other.right() <= start.x
-                    && spans_overlap(other.y, other.bottom(), start.y, start.bottom());
-                let grow_bottom = drag.edges.bottom
-                    && dy > 0
-                    && other.y >= start.bottom()
-                    && spans_overlap(other.x, other.right(), start.x, start.right());
-                let grow_top = drag.edges.top
-                    && dy < 0
-                    && other.bottom() <= start.y
-                    && spans_overlap(other.x, other.right(), start.x, start.right());
-                let move_side = drag.edges.is_empty()
-                    && ((dx > 0
-                        && other.x >= start.right()
-                        && spans_overlap(other.y, other.bottom(), start.y, start.bottom()))
-                        || (dx < 0
-                            && other.right() <= start.x
-                            && spans_overlap(other.y, other.bottom(), start.y, start.bottom()))
-                        || (dy > 0
-                            && other.y >= start.bottom()
-                            && spans_overlap(other.x, other.right(), start.x, start.right()))
-                        || (dy < 0
-                            && other.bottom() <= start.y
-                            && spans_overlap(other.x, other.right(), start.x, start.right())));
-                !(grow_right || grow_left || grow_bottom || grow_top || move_side)
-            })
-            .collect();
-        let next = layout::drag_rect(
-            drag.start_rect,
-            drag.start_mouse,
-            (x, y),
-            drag.edges,
-            area,
-            &others,
-            current,
-        );
-        if next != current {
-            self.set_manual_rect(drag.panel, next);
+        let mut changed = false;
+        if drag.edges.left {
+            changed |= self
+                .tiling
+                .adjust_boundary(drag.panel, Dir::Left, -dx, area, drag.base_x);
+        }
+        if drag.edges.right {
+            changed |= self
+                .tiling
+                .adjust_boundary(drag.panel, Dir::Right, dx, area, drag.base_x);
+        }
+        if drag.edges.top {
+            changed |= self
+                .tiling
+                .adjust_boundary(drag.panel, Dir::Up, -dy, area, drag.base_y);
+        }
+        if drag.edges.bottom {
+            changed |= self
+                .tiling
+                .adjust_boundary(drag.panel, Dir::Down, dy, area, drag.base_y);
+        }
+        if changed {
+            self.custom_layout = true;
+            self.session_dirty = true;
+            self.retarget();
+        }
+    }
+
+    /// Swaps the dragged panel with whichever panel is under the cursor.
+    fn swap_at(&mut self, panel: Panel, x: u16, y: u16) {
+        let target = Panel::ALL.iter().copied().find(|other| {
+            *other != panel
+                && self.panels.is_shown(*other)
+                && contains(self.panel_rect(*other), x, y)
+        });
+        if let Some(target) = target
+            && self.tiling.swap(panel, target)
+        {
+            self.custom_layout = true;
+            self.session_dirty = true;
+            self.retarget();
         }
     }
 
@@ -950,6 +730,58 @@ impl App {
 
     pub fn focused_panel(&self) -> Panel {
         self.focused
+    }
+
+    /// Snapshot of the layout for the session file.
+    pub fn session(&self) -> Session {
+        Session {
+            panels: self.panels.clone(),
+            tiling: self.tiling.clone(),
+            focused: self.focused,
+        }
+    }
+
+    /// Restores a saved session; invalid layouts fall back to the default.
+    pub fn restore_session(&mut self, session: Session) {
+        self.panels = session.panels;
+        self.tiling = if session.tiling.matches(&self.panels) {
+            session.tiling
+        } else {
+            Tiling::default_for(&self.panels, self.body().width < 80)
+        };
+        self.focused = if self.panels.is_shown(session.focused) {
+            session.focused
+        } else {
+            self.panels
+                .entries()
+                .first()
+                .map(|(panel, _)| *panel)
+                .unwrap_or(Panel::Process)
+        };
+
+        // Settle fades at the restored visibility and swap the focus bar from
+        // the startup panel to the restored one without a visible transition.
+        for panel in Panel::ALL {
+            let shown = self.panels.is_shown(panel);
+            self.animator.toggle_panel(panel, shown);
+            self.visible[panel.index()] = shown;
+            self.animator.toggle_focus(panel, panel == self.focused);
+        }
+        self.animator.tick(Duration::from_secs(1));
+        self.custom_layout = true;
+
+        // Draw the restored arrangement immediately instead of tweening from
+        // whatever was on screen before the session was loaded.
+        let target = self.tiling.rects(self.body());
+        self.from = target;
+        self.to = target;
+        self.rects = target;
+        self.session_dirty = false;
+    }
+
+    /// Returns whether the session changed since the last save.
+    pub fn take_session_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.session_dirty)
     }
 
     /// Eased progress of a panel's animated title focus bar.
@@ -1145,159 +977,6 @@ impl App {
                     hash.u32(u32::from(bars::bar_steps(usage, width)));
                 }
             }
-        }
-    }
-}
-
-/// Whether two half-open spans share any cell.
-fn spans_overlap(a0: u16, a1: u16, b0: u16, b1: u16) -> bool {
-    a0 < b1 && b0 < a1
-}
-
-/// Moves a rect by a signed offset, clamped to valid `u16` coordinates.
-fn shift_rect(rect: Rect, dx: i32, dy: i32) -> Rect {
-    let clamp = |value: i32| value.clamp(0, i32::from(u16::MAX)) as u16;
-    Rect {
-        x: clamp(i32::from(rect.x) + dx),
-        y: clamp(i32::from(rect.y) + dy),
-        ..rect
-    }
-}
-
-/// All visible rects are inside `area` and none overlap.
-fn valid_rects(rects: &[Rect; PANEL_COUNT], area: Rect, panels: &PanelSet) -> bool {
-    let mut placed: Vec<Rect> = Vec::new();
-    for panel in Panel::ALL {
-        if !panels.is_shown(panel) {
-            continue;
-        }
-        let rect = rects[panel.index()];
-        if !layout::fits(rect, area, &placed) {
-            return false;
-        }
-        placed.push(rect);
-    }
-    true
-}
-
-fn return_horizontal(
-    rect: Rect,
-    x: u16,
-    width: u16,
-    rects: &mut [Rect; PANEL_COUNT],
-    panel: Panel,
-) {
-    rects[panel.index()] = Rect { x, width, ..rect };
-}
-
-fn return_vertical(rect: Rect, y: u16, height: u16, rects: &mut [Rect; PANEL_COUNT], panel: Panel) {
-    rects[panel.index()] = Rect { y, height, ..rect };
-}
-
-/// Shifts panels adjacent to `changed` into the space it freed or took, so
-/// manual layouts stay gap-free. Panel order decides ties on cascades.
-fn pack_rects(
-    rects: &mut [Rect; PANEL_COUNT],
-    changed: Panel,
-    old: Rect,
-    new: Rect,
-    area: Rect,
-    panels: &PanelSet,
-) {
-    let right_dx = i32::from(new.right()) - i32::from(old.right());
-    let left_dx = i32::from(new.x) - i32::from(old.x);
-    let bottom_dy = i32::from(new.bottom()) - i32::from(old.bottom());
-    let top_dy = i32::from(new.y) - i32::from(old.y);
-    let moved = new.width == old.width && new.height == old.height && (left_dx != 0 || top_dy != 0);
-
-    for other in Panel::ALL {
-        if other == changed || !panels.is_shown(other) {
-            continue;
-        }
-        let rect = rects[other.index()];
-        let y_overlap = spans_overlap(rect.y, rect.bottom(), old.y, old.bottom());
-        let x_overlap = spans_overlap(rect.x, rect.right(), old.x, old.right());
-        let mut dx = 0;
-        let mut dy = 0;
-
-        if moved {
-            // Panels behind fill the vacated strip; panels ahead make room
-            // by moving their near edge while keeping the far edge pinned.
-            if left_dx > 0 && y_overlap && rect.x >= old.right() {
-                let x = i32::from(rect.x) + left_dx;
-                let width = i32::from(rect.right()) - x;
-                if width >= i32::from(layout::MIN_WIDTH) {
-                    return_horizontal(rect, x as u16, width as u16, &mut *rects, other);
-                }
-                continue;
-            }
-            if top_dy > 0 && x_overlap && rect.y >= old.bottom() {
-                let y = i32::from(rect.y) + top_dy;
-                let height = i32::from(rect.bottom()) - y;
-                if height >= i32::from(layout::MIN_HEIGHT) {
-                    return_vertical(rect, y as u16, height as u16, &mut *rects, other);
-                }
-                continue;
-            }
-            if left_dx != 0 && y_overlap {
-                dx = left_dx;
-            }
-            if top_dy != 0 && x_overlap {
-                dy = top_dy;
-            }
-        } else {
-            // A resize changes the near edge of neighbours beyond it, while
-            // their far edge stays put. That keeps rows and columns packed.
-            if y_overlap {
-                if right_dx != 0 && rect.x >= old.right() {
-                    let x = (i32::from(rect.x) + right_dx).clamp(0, i32::from(u16::MAX));
-                    let width = i32::from(rect.right()) - x;
-                    if width >= i32::from(layout::MIN_WIDTH) {
-                        return_horizontal(rect, x as u16, width as u16, &mut *rects, other);
-                    }
-                    continue;
-                }
-                if left_dx != 0 && rect.right() <= old.x {
-                    let width = i32::from(rect.width) + left_dx;
-                    if width >= i32::from(layout::MIN_WIDTH) {
-                        return_horizontal(rect, rect.x, width as u16, &mut *rects, other);
-                    }
-                    continue;
-                }
-            }
-            if x_overlap {
-                if bottom_dy != 0 && rect.y >= old.bottom() {
-                    let y = (i32::from(rect.y) + bottom_dy).clamp(0, i32::from(u16::MAX));
-                    let height = i32::from(rect.bottom()) - y;
-                    if height >= i32::from(layout::MIN_HEIGHT) {
-                        return_vertical(rect, y as u16, height as u16, &mut *rects, other);
-                    }
-                    continue;
-                }
-                if top_dy != 0 && rect.bottom() <= old.y {
-                    let height = i32::from(rect.height) + top_dy;
-                    if height >= i32::from(layout::MIN_HEIGHT) {
-                        return_vertical(rect, rect.y, height as u16, &mut *rects, other);
-                    }
-                    continue;
-                }
-            }
-            continue;
-        }
-        if dx == 0 && dy == 0 {
-            continue;
-        }
-
-        let candidate = shift_rect(rect, dx, dy);
-        let others: Vec<Rect> = Panel::ALL
-            .iter()
-            .copied()
-            .filter(|panel| *panel != other && panels.is_shown(*panel))
-            .map(|panel| rects[panel.index()])
-            .filter(|rect| rect.width > 0 && rect.height > 0)
-            .collect();
-        if layout::fits(candidate, area, &others) {
-            rects[other.index()] = candidate;
         }
     }
 }
@@ -1764,104 +1443,106 @@ mod tests {
     fn shift_arrows_resize_the_focused_panel_with_limits() {
         let (mut app, _) = make_app();
         app.handle_key_event(key(KeyCode::Up, KeyModifiers::ALT));
+        settle(&mut app);
         assert_eq!(app.focused_panel(), Panel::Cpu);
         let before = app.panel_rect(Panel::Cpu);
 
+        // Left edge is pinned to the terminal: Shift+Left shrinks from the
+        // shared right edge instead of doing nothing.
         app.handle_key_event(key(KeyCode::Left, KeyModifiers::SHIFT));
+        settle(&mut app);
         let narrower = app.panel_rect(Panel::Cpu);
         assert_eq!(narrower.width, before.width - 1);
         assert_eq!(narrower.x, before.x);
+        assert_eq!(app.panel_rect(Panel::Ram).x, narrower.right());
 
         // Growing back restores the original width.
         app.handle_key_event(key(KeyCode::Right, KeyModifiers::SHIFT));
-        assert_eq!(app.panel_rect(Panel::Cpu).width, before.width);
+        settle(&mut app);
+        assert_eq!(app.panel_rect(Panel::Cpu), before);
 
-        // Shrinking height works; growing past the neighbour below is blocked.
+        // Same for height against the process table below.
         app.handle_key_event(key(KeyCode::Up, KeyModifiers::SHIFT));
-        let shorter = app.panel_rect(Panel::Cpu);
-        assert_eq!(shorter.height, before.height - 1);
+        settle(&mut app);
+        assert_eq!(app.panel_rect(Panel::Cpu).height, before.height - 1);
         app.handle_key_event(key(KeyCode::Down, KeyModifiers::SHIFT));
-        assert_eq!(app.panel_rect(Panel::Cpu).height, before.height);
-        // The process panel below makes room, so growth past the original
-        // boundary is allowed.
-        app.handle_key_event(key(KeyCode::Down, KeyModifiers::SHIFT));
-        assert_eq!(app.panel_rect(Panel::Cpu).height, before.height + 1);
+        settle(&mut app);
+        assert_eq!(app.panel_rect(Panel::Cpu), before);
+
         // Never shrinks below the minimum size.
         for _ in 0..40 {
             app.handle_key_event(key(KeyCode::Up, KeyModifiers::SHIFT));
+            settle(&mut app);
         }
         assert_eq!(app.panel_rect(Panel::Cpu).height, layout::MIN_HEIGHT);
     }
 
     #[test]
-    fn manual_resizes_close_gaps_between_neighbours() {
+    fn resizes_keep_every_panel_edge_to_edge() {
         let (mut app, _) = make_app();
         app.handle_key_event(key(KeyCode::Up, KeyModifiers::ALT));
+        settle(&mut app);
         let cpu = app.panel_rect(Panel::Cpu);
         let ram = app.panel_rect(Panel::Ram);
+        let process = app.panel_rect(Panel::Process);
         assert_eq!(ram.x, cpu.right(), "tiled panels should touch");
 
-        // Shrinking the CPU's right edge pulls RAM left into the freed strip.
-        app.handle_key_event(key(KeyCode::Left, KeyModifiers::SHIFT));
-        let shrunk = app.panel_rect(Panel::Cpu);
-        let moved = app.panel_rect(Panel::Ram);
-        assert_eq!(shrunk.width, cpu.width - 1);
-        assert_eq!(moved.x, shrunk.right(), "shrink must not leave a gap");
-        assert_eq!(moved.width, ram.width + 1);
-
-        // Growing it pushes RAM back, still without a gap.
         app.handle_key_event(key(KeyCode::Right, KeyModifiers::SHIFT));
+        settle(&mut app);
+        let wider = app.panel_rect(Panel::Cpu);
+        let squeezed = app.panel_rect(Panel::Ram);
+        assert_eq!(wider.width, cpu.width + 1);
+        assert_eq!(squeezed.width, ram.width - 1);
+        assert_eq!(squeezed.x, wider.right(), "resize must not leave a gap");
+        assert_eq!(app.panel_rect(Panel::Process), process);
+
+        app.handle_key_event(key(KeyCode::Left, KeyModifiers::SHIFT));
+        settle(&mut app);
         assert_eq!(app.panel_rect(Panel::Cpu), cpu);
         assert_eq!(app.panel_rect(Panel::Ram), ram);
     }
 
     #[test]
-    fn manual_moves_keep_panels_touching() {
+    fn shift_alt_arrow_swaps_with_the_neighbour() {
         let (mut app, _) = make_app();
         app.handle_key_event(key(KeyCode::Up, KeyModifiers::ALT));
-        app.handle_key_event(key(KeyCode::Left, KeyModifiers::SHIFT));
+        settle(&mut app);
         let cpu = app.panel_rect(Panel::Cpu);
         let ram = app.panel_rect(Panel::Ram);
-        assert_eq!(ram.x, cpu.right());
+        let process = app.panel_rect(Panel::Process);
 
-        // Moving right shifts the neighbour in the same direction, so the
-        // old strip is not left empty.
         app.handle_key_event(key(KeyCode::Right, KeyModifiers::ALT | KeyModifiers::SHIFT));
-        assert_eq!(app.panel_rect(Panel::Cpu).x, cpu.x + 1);
-        assert_eq!(app.panel_rect(Panel::Ram).x, ram.x + 1);
-        assert_eq!(
-            app.panel_rect(Panel::Ram).x,
-            app.panel_rect(Panel::Cpu).right()
-        );
+        settle(&mut app);
+        assert_eq!(app.panel_rect(Panel::Cpu), ram);
+        assert_eq!(app.panel_rect(Panel::Ram), cpu);
+        assert_eq!(app.panel_rect(Panel::Process), process);
+
+        // Swapping down exchanges CPU with the process table.
+        app.handle_key_event(key(KeyCode::Down, KeyModifiers::ALT | KeyModifiers::SHIFT));
+        settle(&mut app);
+        assert_eq!(app.panel_rect(Panel::Cpu), process);
+        assert_eq!(app.panel_rect(Panel::Process), ram);
     }
 
     #[test]
-    fn shift_alt_arrows_move_the_focused_panel_and_reset_tiles() {
+    fn shift_alt_arrows_swap_and_reset_restores_tiling() {
         let (mut app, _) = make_app();
         app.handle_key_event(key(KeyCode::Up, KeyModifiers::ALT));
+        settle(&mut app);
         let before = app.panel_rect(Panel::Cpu);
-        // Moving into a neighbour shifts it instead of being blocked.
+
         app.handle_key_event(key(KeyCode::Right, KeyModifiers::ALT | KeyModifiers::SHIFT));
-        assert_eq!(app.panel_rect(Panel::Cpu).x, before.x + 1);
+        settle(&mut app);
+        assert_ne!(app.panel_rect(Panel::Cpu), before);
         app.handle_key(KeyCode::Char('r'));
+        settle(&mut app);
         settle(&mut app);
         assert_eq!(app.panel_rect(Panel::Cpu), before);
 
-        // Free a row and a column, then shift the panel into the gap.
-        app.handle_key_event(key(KeyCode::Up, KeyModifiers::SHIFT));
-        app.handle_key_event(key(KeyCode::Left, KeyModifiers::SHIFT));
-        app.handle_key_event(key(KeyCode::Down, KeyModifiers::ALT | KeyModifiers::SHIFT));
-        let moved = app.panel_rect(Panel::Cpu);
-        assert_eq!(moved.y, before.y + 1);
-        app.handle_key_event(key(KeyCode::Right, KeyModifiers::ALT | KeyModifiers::SHIFT));
-        let moved = app.panel_rect(Panel::Cpu);
-        assert_eq!(moved.x, before.x + 1);
-
-        // `r` goes back to the automatic tiling.
-        app.handle_key(KeyCode::Char('r'));
+        // No neighbour in that direction: nothing changes.
+        app.handle_key_event(key(KeyCode::Left, KeyModifiers::ALT | KeyModifiers::SHIFT));
         settle(&mut app);
-        let (fresh, _) = make_app();
-        assert_eq!(app.panel_rect(Panel::Cpu), fresh.panel_rect(Panel::Cpu));
+        assert_eq!(app.panel_rect(Panel::Cpu), before);
     }
 
     #[test]
@@ -1898,13 +1579,7 @@ mod tests {
         assert_eq!(app.panel_mode(Panel::Cpu), Some(Mode::Graph));
         assert_eq!(app.panel_rect(Panel::Cpu), cpu);
 
-        // Clicking [X] closes the panel.
-        let rect = app.panel_rect(Panel::Cpu);
-        let close = crate::ui::frame::close_rect(rect).unwrap();
-        click(&mut app, close.x + 1, close.y);
-        assert_eq!(app.panel_mode(Panel::Cpu), None);
-
-        // Dragging RAM's left border right shrinks it.
+        // Dragging RAM's shared left border right shrinks it while CPU grows.
         let ram = app.panel_rect(Panel::Ram);
         app.handle_mouse(mouse(
             MouseEventKind::Down(MouseButton::Left),
@@ -1922,32 +1597,39 @@ mod tests {
             ram.x + 2,
             ram.y + 2,
         ));
+        settle(&mut app);
         let shrunk = app.panel_rect(Panel::Ram);
         assert_eq!(shrunk.x, ram.x + 2);
         assert_eq!(shrunk.width, ram.width - 2);
+        assert_eq!(app.panel_rect(Panel::Cpu).right(), shrunk.x);
 
-        // Dragging the interior moves the panel when space allows.
-        let before = app.panel_rect(Panel::Ram);
-        // Shrink the height first to open a gap below, then drag down.
-        app.handle_key_event(key(KeyCode::Up, KeyModifiers::SHIFT));
-        let gap = app.panel_rect(Panel::Ram);
+        // Dragging RAM's interior onto CPU swaps the two panels on release.
+        let ram = app.panel_rect(Panel::Ram);
+        let cpu = app.panel_rect(Panel::Cpu);
         app.handle_mouse(mouse(
             MouseEventKind::Down(MouseButton::Left),
-            gap.x + 2,
-            gap.y + 2,
+            ram.x + 3,
+            ram.y + 2,
         ));
         app.handle_mouse(mouse(
             MouseEventKind::Drag(MouseButton::Left),
-            gap.x + 2,
-            gap.y + 3,
+            cpu.x + 3,
+            cpu.y + 2,
         ));
         app.handle_mouse(mouse(
             MouseEventKind::Up(MouseButton::Left),
-            gap.x + 2,
-            gap.y + 3,
+            cpu.x + 3,
+            cpu.y + 2,
         ));
-        assert_eq!(app.panel_rect(Panel::Ram).y, gap.y + 1);
-        assert_eq!(app.panel_rect(Panel::Ram).x, before.x);
+        settle(&mut app);
+        assert_eq!(app.panel_rect(Panel::Ram), cpu);
+        assert_eq!(app.panel_rect(Panel::Cpu), ram);
+
+        // Clicking [X] closes the panel.
+        let rect = app.panel_rect(Panel::Cpu);
+        let close = crate::ui::frame::close_rect(rect).unwrap();
+        click(&mut app, close.x + 1, close.y);
+        assert_eq!(app.panel_mode(Panel::Cpu), None);
     }
 
     #[test]
@@ -2078,17 +1760,74 @@ mod tests {
     }
 
     #[test]
-    fn manual_layout_survives_a_terminal_resize() {
+    fn layout_survives_a_terminal_resize() {
         let (mut app, _) = make_app();
         app.handle_key_event(key(KeyCode::Up, KeyModifiers::ALT));
-        app.handle_key_event(key(KeyCode::Up, KeyModifiers::SHIFT));
-        app.handle_key_event(key(KeyCode::Up, KeyModifiers::SHIFT));
+        settle(&mut app);
+        app.handle_key_event(key(KeyCode::Down, KeyModifiers::SHIFT));
+        settle(&mut app);
+        app.handle_key_event(key(KeyCode::Down, KeyModifiers::SHIFT));
+        settle(&mut app);
         let before = app.panel_rect(Panel::Cpu);
-        assert!(before.height > 20);
         app.resize(Rect::new(0, 0, 60, 20));
+        settle(&mut app);
         let after = app.panel_rect(Panel::Cpu);
         assert!(after.height < before.height);
         assert!(after.width <= 60);
         assert!(after.y + after.height <= 20);
+        // Ratios are relative, so the panels still fill the smaller body.
+        let process = app.panel_rect(Panel::Process);
+        let ram = app.panel_rect(Panel::Ram);
+        assert_eq!(after.right(), ram.x);
+        assert_eq!(after.bottom(), process.y);
+        assert_eq!(process.bottom(), 20);
+        assert_eq!(ram.right(), 60);
+    }
+
+    #[test]
+    fn session_round_trips_and_restores_the_layout() {
+        let (mut app, _) = make_app();
+        app.handle_key_event(key(KeyCode::Up, KeyModifiers::ALT));
+        app.handle_key_event(key(KeyCode::Right, KeyModifiers::SHIFT));
+        app.handle_key(KeyCode::Char('2')); // show GPU
+        settle(&mut app);
+
+        let session = app.session();
+        let text = session.encode();
+        let decoded = crate::config::Session::decode(&text).expect("session decodes");
+        assert_eq!(decoded.panels, session.panels);
+        assert_eq!(decoded.focused, session.focused);
+        assert_eq!(
+            decoded.tiling.rects(Rect::new(0, 0, 120, 40)),
+            session.tiling.rects(Rect::new(0, 0, 120, 40))
+        );
+
+        let (mut restored, _) = make_app();
+        restored.restore_session(decoded);
+        restored.resize(AREA);
+        settle(&mut restored);
+        for panel in Panel::ALL {
+            assert_eq!(restored.panel_rect(panel), app.panel_rect(panel));
+        }
+        assert_eq!(restored.focused_panel(), app.focused_panel());
+    }
+
+    #[test]
+    fn mismatched_or_corrupt_sessions_fall_back() {
+        // A layout that does not match the panels is replaced by a default tree.
+        let text = "layout = \"cols(500;cpu;ram)\"\npanels = \"cpu:detail\"\nfocus = \"ram\"\n";
+        let session = crate::config::Session::decode(text).expect("still decodes");
+        assert_eq!(session.panels.entries(), vec![(Panel::Cpu, Mode::Detail)]);
+        assert_eq!(session.focused, Panel::Cpu);
+        assert_eq!(session.tiling, Tiling::default_for(&session.panels, false));
+
+        assert_eq!(
+            crate::config::Session::decode("panels = \"cpu:nope\""),
+            None
+        );
+        assert_eq!(
+            crate::config::Session::decode("layout = \"cols(500;cpu;ram)\""),
+            None
+        );
     }
 }

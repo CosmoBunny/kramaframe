@@ -24,11 +24,11 @@ const KEYS: [(&str, &str); 17] = [
     ("t               ", "theme"),
     ("q               ", "quit"),
     ("alt+arrows      ", "focus panel"),
-    ("shift+arrows    ", "resize focused panel"),
-    ("shift+alt+arrows ", "move focused panel"),
+    ("shift+arrows    ", "move panel border"),
+    ("shift+alt+arrows ", "swap with neighbour"),
     ("x / enter       ", "close / action"),
     ("r               ", "reset layout"),
-    ("mouse           ", "drag edge to resize, body to move"),
+    ("mouse           ", "drag edge resize, body swap"),
 ];
 
 const TARGET_HEIGHT: u16 = KEYS.len() as u16 + 3;
@@ -143,6 +143,7 @@ mod tests {
         assert!(text.contains("quit"));
         assert!(text.contains("networking / graph"));
         assert!(text.contains("focus panel"));
-        assert!(text.contains("resize focused panel"));
+        assert!(text.contains("move panel border"));
+        assert!(text.contains("swap with neighbour"));
     }
 }

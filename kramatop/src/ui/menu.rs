@@ -66,6 +66,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, progress: f32) {
 /// Draws the menu at `progress` (0 hidden, 1 open): it fades in from the theme
 /// background and grows from a single row to its full height. Everything is
 /// written straight into the buffer with stack-backed strings.
+#[allow(clippy::too_many_arguments)]
 fn draw(
     buf: &mut Buffer,
     area: Rect,
