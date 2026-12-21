@@ -16,7 +16,7 @@ use crate::layout::{MENU_ENTRIES, Panel, PanelSet};
 use crate::theme::{Theme, blend};
 
 /// Fully-open menu size; the animation grows toward it.
-const TARGET_WIDTH: u16 = 34;
+const TARGET_WIDTH: u16 = 40;
 /// Border + nine entries + a gap + the two footer rows + border.
 const TARGET_HEIGHT: u16 = MENU_ENTRIES as u16 + 5;
 
@@ -58,6 +58,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, progress: f32) {
         app.menu_index(),
         app.interval(),
         &app.theme(),
+        app.graph_style().name(),
     );
 }
 
@@ -72,6 +73,7 @@ fn draw(
     selected: usize,
     interval: Duration,
     theme: &Theme,
+    graph_style: &str,
 ) {
     let progress = progress.clamp(0.0, 1.0);
     if progress <= 0.01 || area.width < 8 || area.height == 0 {
@@ -157,9 +159,10 @@ fn draw(
     let mut status: SmallStr<40> = SmallStr::new();
     let _ = write!(
         status,
-        " -/+ interval   {}ms · {}",
+        " -/+ interval   {}ms · {} · {}",
         interval.as_millis(),
-        theme.name
+        theme.name,
+        graph_style
     );
     buf.set_stringn(
         inner.x,
@@ -193,6 +196,7 @@ mod tests {
                     0,
                     Duration::from_millis(500),
                     &THEMES[0],
+                    "braille",
                 )
             })
             .unwrap();

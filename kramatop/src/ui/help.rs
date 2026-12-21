@@ -9,10 +9,10 @@ use crate::theme::{Theme, blend};
 
 /// Fully-open panel size; the animation grows toward it.
 const TARGET_WIDTH: u16 = 40;
-const TARGET_HEIGHT: u16 = 12;
+const TARGET_HEIGHT: u16 = 13;
 
 /// Key hints, already padded so no per-frame formatting is needed.
-const KEYS: [(&str, &str); 9] = [
+const KEYS: [(&str, &str); 10] = [
     ("m      ", "menu"),
     ("0      ", "process table"),
     ("1 / 5  ", "networking / graph"),
@@ -20,6 +20,7 @@ const KEYS: [(&str, &str); 9] = [
     ("3 / 7  ", "cpu / graph"),
     ("4 / 8  ", "ram / graph"),
     ("- / +  ", "refresh interval"),
+    ("g      ", "graph style"),
     ("t      ", "theme"),
     ("q      ", "quit"),
 ];

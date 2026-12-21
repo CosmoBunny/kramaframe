@@ -1,6 +1,6 @@
 # kramatop
 
-`kramatop` is a btop-style terminal system monitor built with [ratatui](https://ratatui.rs) and `kramaframe`. It renders a live dashboard of CPU usage, memory, running processes, and a header with load averages, using animated panels that stay smooth without wasting cycles. It is currently Linux-first, reading its metrics from `/proc`.
+`kramatop` is a btop-style terminal system monitor built with [ratatui](https://ratatui.rs) and `kramaframe`. It renders a live dashboard of CPU, memory, networking, GPU and running processes, using animated panels that stay smooth without wasting cycles. It is currently Linux-first, reading its metrics from `/proc`.
 
 ## Build & run
 
@@ -40,6 +40,7 @@ cargo build --release -p kramatop
 | `-` / `+` | Slower / faster refresh interval. |
 | `h`, `?` | Toggle help. |
 | `t` | Cycle theme. |
+| `g` | Cycle graph style (braille, eighths, quadrants, legacy). |
 | `q`, `Ctrl-C` | Quit. |
 | `↑`/`↓`, `Enter` | Navigate and toggle inside the menu. |
 
@@ -74,14 +75,13 @@ kramatop/
 │   │   └── gpu.rs       # amdgpu / NVIDIA / i915 probes, rate-limited
 │   └── ui/
 │       ├── mod.rs       # panel dispatch, footer
-│       ├── header.rs    # host, uptime, load
 │       ├── bar.rs       # shared block bars
 │       ├── cpu.rs       # CPU panel
 │       ├── memory.rs    # RAM/swap panel
 │       ├── net.rs       # network panel
 │       ├── gpu.rs       # GPU panel
 │       ├── process.rs   # process table
-│       ├── graph.rs     # braille history renderer
+│       ├── graph.rs     # history graph renderer (braille/blocks)
 │       ├── graphs.rs    # the four graph panels
 │       ├── menu.rs      # the `m` menu
 │       └── help.rs      # animated help overlay

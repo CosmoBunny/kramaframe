@@ -10,6 +10,8 @@ pub struct CpuSnapshot {
     pub total: f32,
     pub cores: Vec<f32>,
     pub frequency_mhz: u32,
+    /// Package temperature in degrees Celsius, when readable.
+    pub temp_c: Option<f32>,
 }
 
 /// Memory usage in bytes.
@@ -17,6 +19,8 @@ pub struct CpuSnapshot {
 pub struct MemorySnapshot {
     pub total: u64,
     pub used: u64,
+    /// Page cache (Cached + SReclaimable), in bytes.
+    pub cached: u64,
     pub swap_total: u64,
     pub swap_used: u64,
 }

@@ -212,6 +212,10 @@ impl App {
                 self.theme_index = Theme::next_index(self.theme_index);
             }
 
+            KeyCode::Char('g') | KeyCode::Char('G') => {
+                self.config.graph_style = self.config.graph_style.next();
+            }
+
             KeyCode::Esc => {
                 if self.menu_open {
                     self.menu_open = false;
@@ -304,6 +308,10 @@ impl App {
         self.config.interval
     }
 
+    pub fn graph_style(&self) -> crate::config::GraphStyle {
+        self.config.graph_style
+    }
+
     pub fn menu_open(&self) -> bool {
         self.menu_open
     }
@@ -335,6 +343,7 @@ impl App {
         let snap = &self.snapshot;
 
         hash.u32(quantize_unit(snap.cpu.total));
+        hash.u32(quantize_unit(snap.cpu.temp_c.unwrap_or(0.0) / 100.0));
         hash.u32(snap.cpu.cores.len() as u32);
         for &core in &snap.cpu.cores {
             hash.u32(quantize_unit(core));
@@ -342,6 +351,7 @@ impl App {
 
         hash.u64(snap.memory.total);
         hash.u64(snap.memory.used);
+        hash.u64(snap.memory.cached);
         hash.u64(snap.memory.swap_total);
         hash.u64(snap.memory.swap_used);
 
@@ -385,6 +395,7 @@ impl App {
         hash.u32(self.menu_index as u32);
         hash.u32(quantize_unit(self.animator.menu()));
         hash.u64(self.config.interval.as_millis() as u64);
+        hash.u32(self.config.graph_style as u32);
         hash.u64(self.theme_index as u64);
         hash.u32(u32::from(self.show_help));
         hash.u32(quantize_unit(self.animator.help()));
@@ -470,12 +481,14 @@ mod tests {
                 total: 0.5,
                 cores: vec![0.25, 0.75],
                 frequency_mhz: 2400,
+                temp_c: None,
             },
             memory: MemorySnapshot {
                 total: 8_000,
                 used: 4_000,
                 swap_total: 2_000,
                 swap_used: 500,
+                cached: 0,
             },
             load: [0.5, 0.25, 0.1],
             uptime_secs: 1234,
@@ -495,8 +508,7 @@ mod tests {
     fn config() -> Config {
         Config {
             interval: Duration::from_millis(500),
-            animations: true,
-            theme_index: 0,
+            ..Config::default()
         }
     }
 
@@ -657,6 +669,18 @@ mod tests {
         assert_eq!(app.theme().name, "Mono");
         app.handle_key(KeyCode::Char('t'));
         assert_eq!(app.theme().name, "Nord");
+    }
+
+    #[test]
+    fn graph_style_key_cycles_styles() {
+        let (mut app, _) = make_app();
+        assert_eq!(app.graph_style().name(), "braille");
+        app.handle_key(KeyCode::Char('g'));
+        assert_eq!(app.graph_style().name(), "eighths");
+        for _ in 0..3 {
+            app.handle_key(KeyCode::Char('g'));
+        }
+        assert_eq!(app.graph_style().name(), "braille");
     }
 
     #[test]

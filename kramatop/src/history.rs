@@ -73,9 +73,13 @@ impl Default for Series {
 /// Every series the graphs draw.
 pub struct History {
     pub cpu: Series,
+    /// CPU package temperature, normalised to `0..=1` over `0..=100 C`.
+    pub cpu_temp: Series,
     /// One line per core, grown to the widest core count seen.
     pub cores: Vec<Series>,
     pub ram: Series,
+    /// Page cache share of RAM.
+    pub ram_cached: Series,
     pub swap: Series,
     pub net_rx: Series,
     pub net_tx: Series,
@@ -89,8 +93,10 @@ impl History {
     pub fn new() -> Self {
         Self {
             cpu: Series::default(),
+            cpu_temp: Series::default(),
             cores: Vec::new(),
             ram: Series::default(),
+            ram_cached: Series::default(),
             swap: Series::default(),
             net_rx: Series::default(),
             net_tx: Series::default(),
@@ -102,6 +108,13 @@ impl History {
     /// Records one sample into every series.
     pub fn push(&mut self, snapshot: &SystemSnapshot) {
         self.cpu.push(snapshot.cpu.total);
+        self.cpu_temp.push(
+            snapshot
+                .cpu
+                .temp_c
+                .map(|t| (t / 100.0).clamp(0.0, 1.0))
+                .unwrap_or(0.0),
+        );
 
         while self.cores.len() < snapshot.cpu.cores.len() {
             self.cores.push(Series::default());
@@ -112,6 +125,7 @@ impl History {
 
         let memory = snapshot.memory;
         self.ram.push(ratio(memory.used, memory.total));
+        self.ram_cached.push(ratio(memory.cached, memory.total));
         self.swap.push(ratio(memory.swap_used, memory.swap_total));
         self.net_rx.push(snapshot.net.rx_rate);
         self.net_tx.push(snapshot.net.tx_rate);
@@ -174,12 +188,14 @@ mod tests {
                 total: 0.5,
                 cores: vec![0.2, 0.8],
                 frequency_mhz: 0,
+                temp_c: None,
             },
             memory: crate::metrics::MemorySnapshot {
                 total: 100,
                 used: 25,
                 swap_total: 10,
                 swap_used: 5,
+                cached: 0,
             },
             ..SystemSnapshot::default()
         };

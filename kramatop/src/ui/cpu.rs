@@ -111,7 +111,13 @@ fn draw(buf: &mut Buffer, area: Rect, snapshot: &SystemSnapshot, theme: &Theme) 
     if snapshot.cpu.frequency_mhz > 0 {
         let freq = format_freq(snapshot.cpu.frequency_mhz);
         x = put(buf, x, y, right, "  ", dim);
-        let _ = put(buf, x, y, right, &freq, dim);
+        x = put(buf, x, y, right, &freq, dim);
+    }
+    if let Some(temp) = snapshot.cpu.temp_c {
+        let mut text = crate::fmt::SmallStr::<8>::new();
+        use core::fmt::Write;
+        let _ = write!(text, "  {temp:.0}°C");
+        let _ = put(buf, x, y, right, text.as_str(), dim);
     }
 
     // One row per core, aggregating neighbouring cores when rows run out.
@@ -196,6 +202,7 @@ mod tests {
                 total: 0.5,
                 cores: vec![0.5; 64],
                 frequency_mhz: 2_400,
+                temp_c: None,
             },
             ..SystemSnapshot::default()
         };
@@ -210,6 +217,7 @@ mod tests {
                 total: 1.0,
                 cores: vec![1.0],
                 frequency_mhz: 0,
+                temp_c: None,
             },
             ..SystemSnapshot::default()
         };
@@ -233,6 +241,7 @@ mod tests {
                 total: 1.0,
                 cores: vec![1.0],
                 frequency_mhz: 0,
+                temp_c: None,
             },
             ..SystemSnapshot::default()
         };

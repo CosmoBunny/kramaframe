@@ -137,6 +137,27 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
             theme,
         );
     }
+    if inner.height > 2 {
+        let cached = ratio(memory.cached, memory.total);
+        let cached_label = format!(
+            "CACHE {} / {} ({:.0}%)",
+            human_bytes(memory.cached),
+            human_bytes(memory.total),
+            cached * 100.0
+        );
+        draw_entry(
+            buf,
+            Rect {
+                y: inner.y + 2,
+                height: 1,
+                ..inner
+            },
+            &cached_label,
+            cached,
+            theme.dim,
+            theme,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -202,6 +223,7 @@ mod tests {
             used: 2 * 1024 * 1024 * 1024,
             swap_total: 2 * 1024 * 1024 * 1024,
             swap_used: 512 * 1024 * 1024,
+            cached: 0,
         };
         let text = render_to_string(&app(memory), 60, 12);
         assert!(text.contains("2.0 GiB"));

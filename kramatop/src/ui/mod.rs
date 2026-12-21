@@ -16,7 +16,6 @@ pub mod cpu;
 pub mod gpu;
 pub mod graph;
 pub mod graphs;
-pub mod header;
 pub mod help;
 pub mod memory;
 pub mod menu;
@@ -26,7 +25,6 @@ pub mod process;
 /// Draws the active panels and overlays.
 pub fn render(f: &mut Frame, app: &App) {
     let screen = layout::screen(f.area());
-    header::render(f, app, screen.header);
     footer(f.buffer_mut(), screen.footer, &app.theme(), app.interval());
 
     for panel in Panel::ALL {
@@ -82,7 +80,7 @@ fn draw_footer(buf: &mut Buffer, area: Rect, theme: &Theme, interval: Duration) 
     }
 
     let style = Style::default().fg(theme.dim);
-    let hints = "m menu  q quit  -/+ interval  h help  t theme";
+    let hints = "m menu  q quit  -/+ interval  g graph  h help  t theme";
 
     // Right-align "<interval> · <theme>", then clip the hints to the space left.
     let mut status = crate::fmt::SmallStr::<32>::new();

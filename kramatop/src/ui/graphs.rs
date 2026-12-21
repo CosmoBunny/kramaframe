@@ -1,4 +1,8 @@
 //! The four graph panels: networking, GPU, CPU and RAM history.
+//!
+//! CPU and RAM graphs are mirrored around the middle: the upper half grows
+//! from the midline upward (usage) and the lower half hangs from the midline
+//! downward (temperature, page cache).
 
 use core::fmt::Write;
 
@@ -59,60 +63,81 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme, kind: GraphKi
     }
 
     let history = app.history();
+    let style = app.graph_style();
+    let buf = f.buffer_mut();
+
     match kind {
         GraphKind::Cpu => {
+            // Upper half: total + per-core usage. Lower half: package temp.
+            let show_temp = history.cpu_temp.max() > 0.0 && inner.height >= 5;
+            let (top, bottom) = if show_temp {
+                halves(inner)
+            } else {
+                (inner, Rect::default())
+            };
+
             let tints = core_tints(theme, history.cores.len());
             let mut lines = Vec::with_capacity(1 + MAX_CORES);
-            lines.push(Line {
-                series: &history.cpu,
-                color: theme.accent,
-            });
+            lines.push(line(&history.cpu, theme.accent, theme));
             for (core, tint) in history.cores.iter().take(MAX_CORES).zip(tints) {
-                lines.push(Line {
-                    series: core,
-                    color: tint,
-                });
+                lines.push(line(core, tint, theme));
             }
-            graph::render(f.buffer_mut(), inner, &lines, 1.0);
+            graph::render_styled(buf, top, &lines, 1.0, style, false);
 
-            let mut label = SmallStr::<16>::new();
+            if show_temp {
+                let temp = [line(&history.cpu_temp, theme.secondary, theme)];
+                graph::render_styled(buf, bottom, &temp, 1.0, style, true);
+            }
+
+            let mut label = SmallStr::<32>::new();
             let _ = write!(label, "total {:.0}%", last(&history.cpu) * 100.0);
-            draw_label(f.buffer_mut(), inner, label.as_str(), theme.accent);
+            if let Some(temp) = app.snapshot().cpu.temp_c {
+                let _ = write!(label, "  {temp:.0}°C");
+            }
+            draw_label(buf, inner, label.as_str(), theme.accent);
         }
         GraphKind::Ram => {
-            let lines = [
-                Line {
-                    series: &history.ram,
-                    color: theme.accent,
-                },
-                Line {
-                    series: &history.swap,
-                    color: theme.secondary,
-                },
-            ];
-            graph::render(f.buffer_mut(), inner, &lines, 1.0);
+            // Upper half: used RAM. Lower half: page cache.
+            let (top, bottom) = if inner.height >= 5 {
+                halves(inner)
+            } else {
+                (inner, Rect::default())
+            };
+
+            graph::render_styled(
+                buf,
+                top,
+                &[line(&history.ram, theme.accent, theme)],
+                1.0,
+                style,
+                false,
+            );
+            if bottom.height > 0 {
+                graph::render_styled(
+                    buf,
+                    bottom,
+                    &[line(&history.ram_cached, theme.secondary, theme)],
+                    1.0,
+                    style,
+                    true,
+                );
+            }
 
             let mut label = SmallStr::<32>::new();
             let _ = write!(
                 label,
-                "RAM {:.0}%  SWAP {:.0}%",
+                "RAM {:.0}%  cached {:.0}%",
                 last(&history.ram) * 100.0,
-                last(&history.swap) * 100.0
+                last(&history.ram_cached) * 100.0
             );
-            draw_label(f.buffer_mut(), inner, label.as_str(), theme.accent);
+            draw_label(buf, inner, label.as_str(), theme.accent);
         }
         GraphKind::Net => {
             let lines = [
-                Line {
-                    series: &history.net_rx,
-                    color: theme.accent,
-                },
-                Line {
-                    series: &history.net_tx,
-                    color: theme.secondary,
-                },
+                line(&history.net_rx, theme.accent, theme),
+                line(&history.net_tx, theme.secondary, theme),
             ];
-            graph::render(f.buffer_mut(), inner, &lines, net_scale(history));
+            graph::render_styled(buf, inner, &lines, net_scale(history), style, false);
 
             let mut label = SmallStr::<48>::new();
             let _ = write!(
@@ -121,23 +146,51 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme, kind: GraphKi
                 human_rate(last(&history.net_rx)),
                 human_rate(last(&history.net_tx))
             );
-            draw_label(f.buffer_mut(), inner, label.as_str(), theme.accent);
+            draw_label(buf, inner, label.as_str(), theme.accent);
         }
         GraphKind::Gpu => {
             if app.snapshot().gpu.available {
-                let lines = [Line {
-                    series: &history.gpu,
-                    color: theme.accent,
-                }];
-                graph::render(f.buffer_mut(), inner, &lines, 1.0);
+                graph::render_styled(
+                    buf,
+                    inner,
+                    &[line(&history.gpu, theme.accent, theme)],
+                    1.0,
+                    style,
+                    false,
+                );
 
                 let mut label = SmallStr::<16>::new();
                 let _ = write!(label, "{:.0}%", last(&history.gpu) * 100.0);
-                draw_label(f.buffer_mut(), inner, label.as_str(), theme.accent);
+                draw_label(buf, inner, label.as_str(), theme.accent);
             } else {
-                draw_message(f.buffer_mut(), inner, "GPU unavailable", theme.dim);
+                draw_message(buf, inner, "GPU unavailable", theme.dim);
             }
         }
+    }
+}
+
+/// Splits an area into an upper and a lower half sharing the midline.
+fn halves(area: Rect) -> (Rect, Rect) {
+    let top_height = area.height / 2;
+    (
+        Rect {
+            height: top_height,
+            ..area
+        },
+        Rect {
+            y: area.y + top_height,
+            height: area.height - top_height,
+            ..area
+        },
+    )
+}
+
+/// A graph line whose fill fades from a dim baseline up to `color`.
+fn line<'a>(series: &'a Series, color: Color, theme: &Theme) -> Line<'a> {
+    Line {
+        series,
+        color,
+        low: blend(theme.background, color, 0.2),
     }
 }
 
@@ -231,7 +284,7 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
-    use crate::config::Config;
+    use crate::config::{Config, GraphStyle};
     use crate::metrics::{CpuSnapshot, Metrics, NetworkSnapshot, SystemSnapshot};
 
     struct FixedMetrics(SystemSnapshot);
@@ -258,6 +311,13 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect()
+    }
+
+    #[test]
+    fn halves_share_the_midline() {
+        let (top, bottom) = halves(Rect::new(0, 0, 10, 9));
+        assert_eq!(top.height + bottom.height, 9);
+        assert_eq!(top.y + top.height, bottom.y);
     }
 
     #[test]
@@ -317,12 +377,14 @@ mod tests {
                 total: 0.5,
                 cores: vec![0.2, 0.8],
                 frequency_mhz: 0,
+                temp_c: Some(65.0),
             },
             ..SystemSnapshot::default()
         };
         let text = render_to_string(&app(snapshot), 40, 12, GraphKind::Cpu);
         assert!(text.contains("CPU GRAPH"));
         assert!(text.contains("total 50%"));
+        assert!(text.contains("65°C"));
     }
 
     #[test]
@@ -344,8 +406,39 @@ mod tests {
     #[test]
     fn tiny_area_does_not_panic() {
         // One cell leaves no inner area after the border.
-        let _ = render_to_string(&app(SystemSnapshot::default()), 1, 1, GraphKind::Ram);
-        let _ = render_to_string(&app(SystemSnapshot::default()), 2, 2, GraphKind::Net);
-        let _ = render_to_string(&app(SystemSnapshot::default()), 3, 2, GraphKind::Gpu);
+        for (w, h, kind) in [
+            (1, 1, GraphKind::Ram),
+            (2, 2, GraphKind::Net),
+            (3, 2, GraphKind::Gpu),
+            (8, 4, GraphKind::Cpu),
+        ] {
+            let _ = render_to_string(&app(SystemSnapshot::default()), w, h, kind);
+        }
+    }
+
+    #[test]
+    fn every_graph_style_renders() {
+        let snapshot = SystemSnapshot {
+            cpu: CpuSnapshot {
+                total: 0.5,
+                cores: vec![0.5; 4],
+                frequency_mhz: 0,
+                temp_c: Some(60.0),
+            },
+            ..SystemSnapshot::default()
+        };
+        let mut app = app(snapshot);
+        for kind in [
+            GraphKind::Cpu,
+            GraphKind::Ram,
+            GraphKind::Net,
+            GraphKind::Gpu,
+        ] {
+            for _ in 0..4 {
+                let _ = render_to_string(&app, 40, 16, kind);
+                app.handle_key(ratatui::crossterm::event::KeyCode::Char('g'));
+            }
+        }
+        assert_eq!(app.graph_style(), GraphStyle::Braille);
     }
 }

@@ -98,25 +98,18 @@ impl PanelSet {
     }
 }
 
-/// Screen split: a fixed header and footer around the body.
+/// Screen split: the body with a one-row footer underneath.
 #[derive(Clone, Copy, Debug)]
 pub struct Screen {
-    pub header: Rect,
     pub body: Rect,
     pub footer: Rect,
 }
 
 pub fn screen(area: Rect) -> Screen {
-    let rows = Layout::vertical([
-        Constraint::Length(3),
-        Constraint::Min(0),
-        Constraint::Length(1),
-    ])
-    .split(area);
+    let rows = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).split(area);
     Screen {
-        header: rows[0],
-        body: rows[1],
-        footer: rows[2],
+        body: rows[0],
+        footer: rows[1],
     }
 }
 
@@ -295,11 +288,11 @@ mod tests {
     }
 
     #[test]
-    fn screen_splits_header_body_footer() {
+    fn screen_splits_body_and_footer() {
         let screen = screen(area());
-        assert_eq!(screen.header.height, 3);
+        assert_eq!(screen.body.y, 0);
+        assert_eq!(screen.body.height, 39);
+        assert_eq!(screen.footer.y, 39);
         assert_eq!(screen.footer.height, 1);
-        assert_eq!(screen.body.y, 3);
-        assert_eq!(screen.body.height, 36);
     }
 }
