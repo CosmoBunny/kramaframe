@@ -2,6 +2,9 @@
 
 use std::sync::Arc;
 
+#[cfg(unix)]
+use std::ffi::{c_char, c_int};
+
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Sample, SampleFormat, Stream, StreamConfig};
 use ringbuf::{Consumer, HeapRb, Producer};
@@ -33,6 +36,9 @@ impl InputSource {
 
 /// Lists the available input devices, formatted for `--list`.
 pub fn list_input_devices() -> Vec<String> {
+    // Enumerating ALSA devices makes the ALSA/JACK C libraries print a wall of
+    // warnings; keep them off the user's terminal for this cosmetic listing.
+    let _quiet = QuietStderr::new();
     let host = cpal::default_host();
     match host.input_devices() {
         Ok(devices) => devices
@@ -76,8 +82,17 @@ impl AudioCapture {
     ///
     /// With `InputSource::Auto`, a system-audio/monitor source is preferred when one
     /// can be found, falling back to the default microphone.
-    pub fn open(device_index: Option<usize>, source: InputSource) -> Result<Self, String> {
-        // An explicit device index wins over everything.
+    pub fn open(
+        device_index: Option<usize>,
+        source: InputSource,
+        source_name: Option<&str>,
+    ) -> Result<Self, String> {
+        // An explicit source name wins over everything else.
+        if let Some(name) = source_name {
+            return Self::open_named(name);
+        }
+
+        // An explicit device index wins over the source presets.
         if let Some(index) = device_index {
             let host = cpal::default_host();
             let device = host
@@ -167,6 +182,28 @@ impl AudioCapture {
         let device = host
             .default_input_device()
             .ok_or_else(|| "No input device found".to_string())?;
+        Self::from_device(device, false)
+    }
+
+    /// Opens a specific source by name: a PulseAudio source on Linux, or any
+    /// input device whose name matches.
+    fn open_named(name: &str) -> Result<Self, String> {
+        #[cfg(target_os = "linux")]
+        {
+            // Validate against the server's sources first: pa_simple_new silently
+            // falls back to the default source for unknown names.
+            let available = pulse_source_names();
+            if available.is_empty() || available.iter().any(|source| source == name) {
+                if let Ok(capture) = Self::from_pulse(Some(name.to_string()), format!("pulse: {name}"))
+                {
+                    return Ok(capture);
+                }
+            }
+        }
+
+        let host = cpal::default_host();
+        let device = find_input_device(&host, name)
+            .ok_or_else(|| format!("Unknown audio source '{name}'. Try --list."))?;
         Self::from_device(device, false)
     }
 
@@ -308,6 +345,143 @@ where
     sample.to_float_sample().into() as f32
 }
 
+/// Redirects process stderr to `/dev/null` for its lifetime, restoring the
+/// original descriptor on drop. Used only around noisy C-library calls.
+#[cfg(unix)]
+struct QuietStderr {
+    saved: c_int,
+}
+
+#[cfg(unix)]
+unsafe extern "C" {
+    fn dup(fd: c_int) -> c_int;
+    fn dup2(old: c_int, new: c_int) -> c_int;
+    fn open(path: *const c_char, flags: c_int, ...) -> c_int;
+    fn close(fd: c_int) -> c_int;
+}
+
+#[cfg(unix)]
+impl QuietStderr {
+    fn new() -> Option<Self> {
+        const STDERR: c_int = 2;
+        const O_WRONLY: c_int = 1;
+
+        // SAFETY: plain file-descriptor operations on the well-known stderr fd.
+        unsafe {
+            let saved = dup(STDERR);
+            if saved < 0 {
+                return None;
+            }
+            let devnull = open(c"/dev/null".as_ptr(), O_WRONLY);
+            if devnull < 0 {
+                close(saved);
+                return None;
+            }
+            dup2(devnull, STDERR);
+            close(devnull);
+            Some(Self { saved })
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for QuietStderr {
+    fn drop(&mut self) {
+        // SAFETY: `saved` is the duplicate of stderr taken in `new`.
+        unsafe {
+            dup2(self.saved, 2);
+            close(self.saved);
+        }
+    }
+}
+
+/// No-op on platforms without the POSIX descriptor API.
+#[cfg(not(unix))]
+struct QuietStderr;
+
+#[cfg(not(unix))]
+impl QuietStderr {
+    fn new() -> Option<Self> {
+        None
+    }
+}
+
+/// Finds an input device by name: exact (case-insensitive) first, then a
+/// case-insensitive substring match.
+fn find_input_device(host: &cpal::Host, name: &str) -> Option<cpal::Device> {
+    let devices: Vec<cpal::Device> = host.input_devices().ok()?.collect();
+    let wanted = name.to_lowercase();
+    let mut fallback = None;
+
+    for device in devices {
+        let Ok(device_name) = device.name() else {
+            continue;
+        };
+        if device_name.eq_ignore_ascii_case(name) {
+            return Some(device);
+        }
+        if fallback.is_none() && device_name.to_lowercase().contains(&wanted) {
+            fallback = Some(device);
+        }
+    }
+    fallback
+}
+
+/// Lists the PulseAudio/PipeWire source names accepted by `--source`.
+pub fn list_pulse_sources() -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    {
+        match run_cmd("pactl", &["list", "short", "sources"]) {
+            Some(listing) => parse_pulse_sources(&listing),
+            None => Vec::new(),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Vec::new()
+    }
+}
+
+/// Raw PulseAudio source names, empty when `pactl` is unavailable.
+#[cfg(target_os = "linux")]
+fn pulse_source_names() -> Vec<String> {
+    run_cmd("pactl", &["list", "short", "sources"])
+        .map(|listing| parse_pulse_source_names(&listing))
+        .unwrap_or_default()
+}
+
+/// Parses the source names out of `pactl list short sources`.
+#[allow(dead_code)]
+fn parse_pulse_source_names(listing: &str) -> Vec<String> {
+    listing
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(1).map(str::to_string))
+        .collect()
+}
+
+/// Parses `pactl list short sources` into displayable entries.
+#[allow(dead_code)]
+fn parse_pulse_sources(listing: &str) -> Vec<String> {
+    listing
+        .lines()
+        .filter_map(|line| {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() < 3 {
+                return None;
+            }
+            let index = parts[0];
+            let name = parts[1];
+            let state = parts.last().copied().unwrap_or("?");
+            let monitor = if name.ends_with(".monitor") {
+                " [monitor]"
+            } else {
+                ""
+            };
+            Some(format!("{index}: {name} ({state}){monitor}"))
+        })
+        .collect()
+}
+
 /// Sound-server PCMs to try, cheapest first: `default` probes every ALSA
 /// plugin (JACK, PipeWire, OSS...) while `pulse`/`pipewire` load only what the
 /// running server needs.
@@ -414,11 +588,45 @@ fn spawn_source_move(monitor: String) {
     });
 }
 
+/// Precomputed bin range and display skew of one logarithmic band.
+#[derive(Clone, Copy, Debug)]
+struct BandRange {
+    start: usize,
+    end: usize,
+    skew: f32,
+}
+
+impl BandRange {
+    /// Computes every band's bin range once at startup.
+    fn all() -> [Self; NUM_BANDS] {
+        let num_bins = FFT_SIZE / 2;
+        let log_min = 1.0f32.ln();
+        let log_max = (num_bins as f32).ln();
+
+        std::array::from_fn(|i| {
+            let log_start = log_min + (log_max - log_min) * (i as f32 / NUM_BANDS as f32);
+            let log_end = log_min + (log_max - log_min) * ((i + 1) as f32 / NUM_BANDS as f32);
+
+            let start = (log_start.exp() as usize).max(1).min(num_bins - 1);
+            let end = (log_end.exp() as usize).max(start + 1).min(num_bins);
+
+            Self {
+                start,
+                end,
+                // Slight boost for higher frequencies.
+                skew: 1.0 + (i as f32 / NUM_BANDS as f32) * 2.5,
+            }
+        })
+    }
+}
+
 /// Stateful FFT pipeline: rolling sample buffers, Hann window, FFT scratch
 /// space and the temporal smoothing state. Everything is pre-allocated.
 struct FftAnalyzer {
     /// Forward plan is built once; planning on every frame is pure overhead.
     fft: Arc<dyn rustfft::Fft<f32>>,
+    /// Logarithmic band mapping, computed once instead of per frame.
+    ranges: [BandRange; NUM_BANDS],
     fft_input_l: Vec<Complex<f32>>,
     fft_input_r: Vec<Complex<f32>>,
     fft_scratch: Vec<Complex<f32>>,
@@ -445,6 +653,7 @@ impl FftAnalyzer {
 
         Self {
             fft,
+            ranges: BandRange::all(),
             fft_input_l: vec![Complex::new(0.0, 0.0); FFT_SIZE],
             fft_input_r: vec![Complex::new(0.0, 0.0); FFT_SIZE],
             fft_scratch: vec![Complex::new(0.0, 0.0); FFT_SIZE],
@@ -483,8 +692,8 @@ impl FftAnalyzer {
 
         let mut next_l = [0.0f32; NUM_BANDS];
         let mut next_r = [0.0f32; NUM_BANDS];
-        Self::extract_bands(&self.fft_input_l, &mut next_l);
-        Self::extract_bands(&self.fft_input_r, &mut next_r);
+        Self::extract_bands(&self.ranges, &self.fft_input_l, &mut next_l);
+        Self::extract_bands(&self.ranges, &self.fft_input_r, &mut next_r);
 
         // 50/50 temporal smoothing: half history, half new frame.
         for i in 0..NUM_BANDS {
@@ -510,47 +719,23 @@ impl FftAnalyzer {
         }
     }
 
-    /// Logarithmic band extraction, ported from the original `process_fft_bands`.
+    /// Logarithmic band extraction from precomputed ranges.
     ///
     /// Each band's level is the RMS magnitude of its bins: squared magnitudes are
     /// summed and a single `sqrt` is taken per band instead of one per bin.
-    fn extract_bands(fft_output: &[Complex<f32>], bands: &mut [f32; NUM_BANDS]) {
-        let num_bins = fft_output.len() / 2;
-        if num_bins < 2 {
-            bands.fill(0.0);
-            return;
-        }
-
-        let log_min = 1.0f32.ln();
-        let log_max = (num_bins as f32).ln();
-
-        for i in 0..NUM_BANDS {
-            let log_start = log_min + (log_max - log_min) * (i as f32 / NUM_BANDS as f32);
-            let log_end = log_min + (log_max - log_min) * ((i + 1) as f32 / NUM_BANDS as f32);
-
-            let mut start_bin = log_start.exp() as usize;
-            let mut end_bin = log_end.exp() as usize;
-
-            start_bin = start_bin.max(1).min(num_bins - 1);
-            end_bin = end_bin.max(start_bin + 1).min(num_bins);
-
-            let mut sum_sq = 0.0f32;
-            let count = (end_bin - start_bin) as f32;
-
-            for bin_idx in start_bin..end_bin {
-                if bin_idx < fft_output.len() {
-                    let bin = fft_output[bin_idx];
-                    sum_sq += bin.re * bin.re + bin.im * bin.im;
-                }
-            }
-
-            let avg_amp = if count > 0.0 {
-                (sum_sq / count).sqrt()
-            } else {
-                0.0
-            };
-            let freq_skew = 1.0 + (i as f32 / NUM_BANDS as f32) * 2.5;
-            bands[i] = (avg_amp * freq_skew / 100.0).clamp(0.0, 1.0);
+    fn extract_bands(
+        ranges: &[BandRange; NUM_BANDS],
+        fft_output: &[Complex<f32>],
+        bands: &mut [f32; NUM_BANDS],
+    ) {
+        for (band, range) in bands.iter_mut().zip(ranges) {
+            let count = (range.end - range.start).max(1) as f32;
+            let sum_sq: f32 = fft_output[range.start..range.end]
+                .iter()
+                .map(|bin| bin.re * bin.re + bin.im * bin.im)
+                .sum();
+            let avg_amp = (sum_sq / count).sqrt();
+            *band = (avg_amp * range.skew / 100.0).clamp(0.0, 1.0);
         }
     }
 }
@@ -594,7 +779,7 @@ mod tests {
         // Every bin has magnitude 5, so each band's RMS is exactly 5.
         let spectrum = vec![Complex::new(3.0, 4.0); FFT_SIZE];
         let mut bands = [0.0f32; NUM_BANDS];
-        FftAnalyzer::extract_bands(&spectrum, &mut bands);
+        FftAnalyzer::extract_bands(&BandRange::all(), &spectrum, &mut bands);
         for (i, band) in bands.iter().enumerate() {
             let skew = 1.0 + (i as f32 / NUM_BANDS as f32) * 2.5;
             let expected = (5.0 * skew / 100.0).clamp(0.0, 1.0);
@@ -609,7 +794,7 @@ mod tests {
     fn band_extraction_handles_zero_spectrum() {
         let spectrum = vec![Complex::new(0.0, 0.0); FFT_SIZE];
         let mut bands = [0.0f32; NUM_BANDS];
-        FftAnalyzer::extract_bands(&spectrum, &mut bands);
+        FftAnalyzer::extract_bands(&BandRange::all(), &spectrum, &mut bands);
         assert!(bands.iter().all(|v| *v == 0.0));
     }
 
@@ -635,6 +820,37 @@ mod tests {
             Some("alsa_output.speakers.monitor")
         );
         assert_eq!(parse_monitor_source("1\talsa_input.mic\tRUNNING\n", None), None);
+    }
+
+    #[test]
+    fn pulse_sources_are_parsed_and_monitors_marked() {
+        let listing = "\
+0\talsa_output.speakers.monitor\tPipeWire\ts32le 2ch 48000Hz\tRUNNING
+1\talsa_input.mic\tPipeWire\tfloat32le 1ch 48000Hz\tSUSPENDED
+malformed
+";
+        assert_eq!(
+            parse_pulse_sources(listing),
+            vec![
+                "0: alsa_output.speakers.monitor (RUNNING) [monitor]".to_string(),
+                "1: alsa_input.mic (SUSPENDED)".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn pulse_source_names_are_extracted() {
+        let listing = "\
+0\talsa_output.speakers.monitor\tPipeWire\ts32le 2ch 48000Hz\tRUNNING
+1\talsa_input.mic\tPipeWire\tfloat32le 1ch 48000Hz\tSUSPENDED
+";
+        assert_eq!(
+            parse_pulse_source_names(listing),
+            vec![
+                "alsa_output.speakers.monitor".to_string(),
+                "alsa_input.mic".to_string()
+            ]
+        );
     }
 
     #[test]

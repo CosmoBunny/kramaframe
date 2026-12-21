@@ -201,14 +201,18 @@ To list the available input devices:
 cargo run -p kramaviz -- --list
 ```
 
-On Linux it talks to PulseAudio/PipeWire directly through `libpulse` (the same lean client cava uses), so it does not pull in the ALSA/JACK plugin chain; building on Linux needs `libpulse-dev` (and `libasound2-dev` for the cpal fallback).
+On Linux it talks to PulseAudio/PipeWire directly through `libpulse` (the same lean client cava uses), so it does not pull in the ALSA/JACK plugin chain. `libpulse` is opened at runtime, so no `libpulse-dev` is needed to build; only `libasound2-dev` for the cpal fallback.
 
 By default it captures **system audio** when a monitor/loopback source can be found, and falls back to the microphone. Force one or the other with:
 
 ```sh
 cargo run -p kramaviz -- --system   # force system audio / monitor
 cargo run -p kramaviz -- --mic      # force the default microphone
+cargo run -p kramaviz -- --source DroidMic   # any named source/device
 ```
+
+`--list` shows the available device indexes and PulseAudio source names that
+`--source` accepts.
 
 For low CPU usage, use a release build and/or cap the frame rate:
 

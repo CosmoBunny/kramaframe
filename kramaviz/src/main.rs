@@ -22,7 +22,7 @@ use ratatui::Terminal;
 
 use crate::app::App;
 use crate::audio::{AudioCapture, InputSource};
-use crate::config::TICK_RATE_MS;
+use crate::config::{ANALYSIS_RATE_MS, NUM_BANDS, TICK_RATE_MS};
 
 type Term = Terminal<CrosstermBackend<Stdout>>;
 
@@ -33,13 +33,19 @@ struct Cli {
     help: bool,
     device_index: Option<usize>,
     source: InputSource,
+    /// Explicit source/device name (`--source NAME`); wins over everything.
+    source_name: Option<String>,
     /// Optional frame rate override (`--fps N`); lower costs less CPU.
     fps: Option<u32>,
 }
 
 impl Cli {
     fn parse() -> Self {
-        let args: Vec<String> = std::env::args().skip(1).collect();
+        Self::parse_from(std::env::args().skip(1))
+    }
+
+    fn parse_from<I: IntoIterator<Item = String>>(args: I) -> Self {
+        let args: Vec<String> = args.into_iter().collect();
         let list = args.iter().any(|arg| arg == "--list");
         let help = args.iter().any(|arg| arg == "--help" || arg == "-h");
         let device_index = args.iter().find_map(|arg| arg.parse::<usize>().ok());
@@ -55,13 +61,47 @@ impl Cli {
             .position(|arg| arg == "--fps")
             .and_then(|index| args.get(index + 1))
             .and_then(|value| value.parse().ok());
+        let source_name = args
+            .iter()
+            .position(|arg| arg == "--source")
+            .and_then(|index| args.get(index + 1))
+            .cloned();
         Self {
             list,
             help,
             device_index,
             source,
+            source_name,
             fps,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cli(args: &[&str]) -> Cli {
+        Cli::parse_from(args.iter().map(|arg| arg.to_string()))
+    }
+
+    #[test]
+    fn source_name_is_parsed() {
+        let parsed = cli(&["--source", "My Source", "--mic", "3"]);
+        assert_eq!(parsed.source_name.as_deref(), Some("My Source"));
+        // The other selectors are kept; `open` gives --source priority.
+        assert_eq!(parsed.source, InputSource::Microphone);
+        assert_eq!(parsed.device_index, Some(3));
+    }
+
+    #[test]
+    fn presets_and_index_still_parse_without_source() {
+        assert_eq!(cli(&["--system"]).source, InputSource::System);
+        assert_eq!(cli(&["--mic"]).source, InputSource::Microphone);
+        assert_eq!(cli(&[]).source, InputSource::Auto);
+        assert_eq!(cli(&["7"]).device_index, Some(7));
+        assert_eq!(cli(&["--fps", "30"]).fps, Some(30));
+        assert!(cli(&["--list"]).list);
     }
 }
 
@@ -71,7 +111,8 @@ kramaviz - terminal audio spectrum visualizer with spring/gravity physics
 Usage: kramaviz [OPTIONS] [DEVICE_INDEX]
 
 Options:
-  --list           List input devices and exit
+  --source NAME    Capture a specific source/device by name (see --list)
+  --list           List input devices (and PulseAudio sources) and exit
   --system         Force system audio / monitor source
   --mic            Force the default microphone
   --fps N          Target frame rate (default 60; lower uses less CPU)
@@ -132,15 +173,23 @@ struct Session {
 }
 
 impl Session {
-    fn open(device_index: Option<usize>, source: InputSource) -> Result<Self, String> {
-        let capture = AudioCapture::open(device_index, source)?;
+    fn open(
+        device_index: Option<usize>,
+        source: InputSource,
+        source_name: Option<&str>,
+    ) -> Result<Self, String> {
+        let capture = AudioCapture::open(device_index, source, source_name)?;
         let app = App::new(capture.device_name().to_string());
         Ok(Self { capture, app })
     }
 
     fn run(&mut self, terminal: &mut Term, tick_rate: Duration) -> io::Result<()> {
         let mut last_tick = Instant::now();
+        let mut last_analysis = Instant::now();
         let mut last_signature = None;
+        let analysis_interval = Duration::from_millis(ANALYSIS_RATE_MS);
+        let mut levels_l = [0.0f32; NUM_BANDS];
+        let mut levels_r = [0.0f32; NUM_BANDS];
 
         while !self.app.quit() {
             // Only redraw when something visible changed; idle frames are free.
@@ -160,7 +209,11 @@ impl Session {
 
             if last_tick.elapsed() >= tick_rate {
                 let dt = last_tick.elapsed().as_secs_f32();
-                let (levels_l, levels_r) = self.capture.analyze();
+                // The FFT runs at a lower rate than the physics/render loop.
+                if last_analysis.elapsed() >= analysis_interval {
+                    (levels_l, levels_r) = self.capture.analyze();
+                    last_analysis = Instant::now();
+                }
                 self.app.tick(&levels_l, &levels_r, dt);
                 last_tick = Instant::now();
             }
@@ -207,6 +260,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for device in audio::list_input_devices() {
             println!("{device}");
         }
+
+        let sources = audio::list_pulse_sources();
+        if !sources.is_empty() {
+            println!("\nPulseAudio sources (use with --source NAME):");
+            for source in sources {
+                println!("{source}");
+            }
+        }
         return Ok(());
     }
 
@@ -215,7 +276,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => Duration::from_millis(TICK_RATE_MS),
     };
 
-    let mut session = Session::open(cli.device_index, cli.source)?;
+    let mut session = Session::open(cli.device_index, cli.source, cli.source_name.as_deref())?;
     let mut guard = TerminalGuard::enter()?;
     session.run(guard.terminal(), tick_rate)?;
 

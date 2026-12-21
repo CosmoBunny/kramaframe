@@ -65,9 +65,10 @@ impl App {
     pub fn tick(&mut self, levels_l: &[f32; NUM_BANDS], levels_r: &[f32; NUM_BANDS], dt: f32) {
         for i in 0..NUM_BANDS {
             // Spectral tilt: lift the high bands so they are not drowned by bass.
+            // The FFT analyzer already smooths, so this is a direct target.
             let tilt = 1.0 + TILT * (i as f32 / (NUM_BANDS - 1) as f32);
-            self.smooth_l[i] = (self.smooth_l[i] + levels_l[i] * tilt) * 0.5;
-            self.smooth_r[i] = (self.smooth_r[i] + levels_r[i] * tilt) * 0.5;
+            self.smooth_l[i] = levels_l[i] * tilt;
+            self.smooth_r[i] = levels_r[i] * tilt;
         }
 
         {
