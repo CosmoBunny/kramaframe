@@ -57,7 +57,7 @@ cargo build --release -p kramatop
 | `Enter` | Run the focused panel's action (detail/graph toggle, or menu for processes). |
 | `r` | Reset the layout to the balanced default tiling. |
 | Mouse | Click to focus, click `[X]` to close, click `[action]` to toggle, drag borders/corners to resize, drag the body onto another panel to swap. |
-| `Alt+F` | Search processes (name or PID); press it again to reverse the wipe. `←`/`→` (or `Home`/`End`) move the caret, `Backspace`/`Delete` edit at it, `Enter` keeps the filter and `Esc` clears it. |
+| `Alt+F` | Search processes (name or PID); press it again to reverse the wipe. `←`/`→` (or `Home`/`End`) move the caret, `Backspace`/`Delete` edit at it. Closing the field (`Enter`, `Esc`, `Alt+F` again or moving focus) clears the filter. |
 | `P` / `N` / `C` / `M` / `S` | Sort the process table by PID, name, CPU, memory or state; press the same letter again to flip the direction. |
 | `↑`/`↓`, `j`/`k` | Move the process cursor (when the process table has focus). |
 | `Space` | Mark or unmark the process under the cursor. |
@@ -73,8 +73,8 @@ below (4 modules form a 2x2 grid, narrow terminals stack vertically), but
 shown panel splits the focused container, stacking it when that container is
 taller than it is wide and placing it side by side otherwise. The focused
 panel's title is revealed left to right (highlighted behind the revealed
-text) as it gains focus and drains back when focus moves elsewhere; its
-border uses the accent color.
+text and the single-cell gap after it) as it gains focus and drains back when
+focus moves elsewhere; its border uses the accent color.
 Each panel box carries its title, an `[X]` close button top-right and a
 contextual `[action]` button bottom-right.
 
@@ -99,9 +99,12 @@ field on the panel's bottom row: a fast 0.18 s right-to-left wipe with a
 fractional block edge reveals a gray surface, then the query fades in behind
 an inverted block cursor with no underline. The caret moves freely through the
 query (`←`/`→`, `Home`/`End`) and edits happen at its position; long queries
-scroll inside the field. The filter matches a name substring or a PID.
-`Shift+M` closes overlays, and the palette gained `text` and `surface` roles
-for primary text and raised neutral backgrounds.
+scroll inside the field. The filter matches a name substring or a PID, and
+closing the field clears it automatically. When the table has more rows than
+fit, a one-column scrollbar (`║` track, `█` thumb) sits inside the right edge;
+`↑`/`↓`, `j`/`k` and the mouse wheel scroll the window. `Shift+M` closes
+overlays, and the palette gained `text` and `surface` roles for primary text
+and raised neutral backgrounds.
 
 The CPU graph also carries a small thread box on its right with one line per
 core: the thread index on a light background, a gray-backed cyan usage

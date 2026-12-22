@@ -38,6 +38,10 @@ const SLOW_FRAME: Duration = Duration::from_millis(50);
 /// Sampling intervals cycled with `-` / `+`, in milliseconds.
 pub const INTERVALS: [u64; 7] = [100, 200, 250, 500, 1000, 2000, 5000];
 
+/// Process rows sampled even when the panel is short, so sorting, search and
+/// the scrollbar have a real window beyond the visible rows.
+const PROCESS_SAMPLE_ROWS: usize = 64;
+
 /// Process table sort keys, selected by the first letter of each header.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ProcessSort {
@@ -363,7 +367,8 @@ impl App {
     }
 
     /// Tells the metrics backend what is on screen: hidden panels skip their
-    /// probes and the process scan keeps only as many rows as can be shown.
+    /// probes and the process scan keeps a buffer of rows beyond the visible
+    /// window for scrolling.
     fn update_metrics_hints(&mut self) {
         self.metrics
             .set_gpu_active(self.panels.is_shown(Panel::Gpu));
@@ -373,7 +378,7 @@ impl App {
             let rows = panel_inner(self.to[Panel::Process.index()])
                 .height
                 .saturating_sub(1) as usize;
-            self.metrics.set_process_rows(rows);
+            self.metrics.set_process_rows(rows.max(PROCESS_SAMPLE_ROWS));
         }
     }
 
@@ -387,7 +392,7 @@ impl App {
             return;
         }
         if self.search_open && panel != Panel::Process {
-            self.close_search(true);
+            self.close_search();
         }
         self.animator.toggle_focus(self.focused, false);
         self.animator.toggle_focus(panel, true);
@@ -424,22 +429,22 @@ impl App {
         self.handle_key(key.code);
     }
 
-    /// Search input events. `Enter` closes with the filter intact; `Esc`,
-    /// `Shift+M` and `Alt+F` close and clear it.
+    /// Search input events. `Enter`, `Esc`, `Shift+M` and `Alt+F` all close
+    /// the field and clear the filter.
     fn handle_search_key(&mut self, key: &KeyEvent) {
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         if alt && matches!(key.code, KeyCode::Char('f') | KeyCode::Char('F')) {
-            self.close_search(false);
+            self.close_search();
             return;
         }
         if shift && matches!(key.code, KeyCode::Char('m') | KeyCode::Char('M')) {
-            self.close_search(true);
+            self.close_search();
             return;
         }
         match key.code {
-            KeyCode::Esc => self.close_search(true),
-            KeyCode::Enter => self.close_search(false),
+            KeyCode::Esc => self.close_search(),
+            KeyCode::Enter => self.close_search(),
             KeyCode::Left => {
                 self.search_cursor = self.search_cursor.saturating_sub(1);
             }
@@ -703,7 +708,7 @@ impl App {
             self.ensure_focus();
         }
         if !self.panels.is_shown(Panel::Process) && self.search_open {
-            self.close_search(true);
+            self.close_search();
         }
     }
 
@@ -825,6 +830,22 @@ impl App {
         }
         if self.menu_open || self.show_help {
             return;
+        }
+        if !self.search_open
+            && self.panels.is_shown(Panel::Process)
+            && contains(self.rects[Panel::Process.index()], mouse.column, mouse.row)
+        {
+            match mouse.kind {
+                MouseEventKind::ScrollDown => {
+                    self.move_process_cursor(3);
+                    return;
+                }
+                MouseEventKind::ScrollUp => {
+                    self.move_process_cursor(-3);
+                    return;
+                }
+                _ => {}
+            }
         }
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
@@ -1293,12 +1314,10 @@ impl App {
         self.animator.toggle_search(true);
     }
 
-    /// Closes the field, optionally dropping the filter text.
-    fn close_search(&mut self, clear: bool) {
-        if clear {
-            self.process_query.clear();
-            self.search_cursor = 0;
-        }
+    /// Closes the field and clears the filter so the full table returns.
+    fn close_search(&mut self) {
+        self.process_query.clear();
+        self.search_cursor = 0;
         self.search_open = false;
         self.animator.toggle_search(false);
         self.clamp_process_cursor();
@@ -2007,6 +2026,19 @@ mod tests {
     }
 
     #[test]
+    fn mouse_wheel_scrolls_the_process_cursor() {
+        let (mut app, _) = make_app();
+        assert_eq!(app.focused_panel(), Panel::Process);
+        let rect = app.panel_rect(Panel::Process);
+        let x = rect.x + 2;
+        let y = rect.y + 2;
+        app.handle_mouse(mouse(MouseEventKind::ScrollDown, x, y));
+        assert_eq!(app.process_cursor(), 2, "wheel scrolls by three, clamped");
+        app.handle_mouse(mouse(MouseEventKind::ScrollUp, x, y));
+        assert_eq!(app.process_cursor(), 0);
+    }
+
+    #[test]
     fn uppercase_m_never_opens_the_menu() {
         let (mut app, _) = make_app();
         app.handle_key_event(key(KeyCode::Char('M'), KeyModifiers::SHIFT));
@@ -2040,12 +2072,21 @@ mod tests {
 
         app.handle_key_event(key(KeyCode::Enter, KeyModifiers::NONE));
         assert!(!app.search_open());
-        assert_eq!(app.search_query(), "proc1", "Enter keeps the filter");
+        assert_eq!(app.search_query(), "", "Enter clears the filter");
+        assert_eq!(app.visible_processes().len(), 3);
 
         app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::ALT));
+        type_text(&mut app, "proc1");
         app.handle_key_event(key(KeyCode::Esc, KeyModifiers::NONE));
         assert!(!app.search_open());
-        assert_eq!(app.visible_processes().len(), 3, "Esc clears the filter");
+        assert_eq!(app.search_query(), "", "Esc clears the filter");
+        assert_eq!(app.visible_processes().len(), 3);
+
+        app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::ALT));
+        type_text(&mut app, "proc1");
+        app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::ALT));
+        assert!(!app.search_open());
+        assert_eq!(app.search_query(), "", "Alt+F toggle clears too");
     }
 
     #[test]

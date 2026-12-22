@@ -143,7 +143,8 @@ pub struct Procfs {
     process_total_delta: u64,
     /// Last scan result, reused between throttled samples.
     cached_processes: Vec<ProcessInfo>,
-    /// Rows the process panel can show, set by the UI.
+    /// Process rows to keep per sample, set by the UI (visible rows plus a
+    /// scroll/search buffer, capped at `MAX_PROCESSES`).
     process_rows: usize,
     /// CPU model name, read once from `/proc/cpuinfo`.
     cpu_model: String,

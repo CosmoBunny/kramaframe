@@ -121,24 +121,33 @@ pub fn render_full(
         None => right.saturating_sub(1),
     };
     if title_x < title_end && !title.is_empty() {
-        let max = title_end - title_x;
+        // Reserve the last cell before the close button for the single gap
+        // that separates the title from the border dashes.
+        let max = title_end.saturating_sub(title_x).saturating_sub(1);
         let clipped = clip(title, max as usize);
+        let count = clipped.chars().count();
         // The title is revealed left to right by the eased focus progress,
         // highlighted (inverted) behind the revealed part, and drains back
         // right to left when focus leaves.
-        let revealed = (clipped.chars().count() as f32 * focus.clamp(0.0, 1.0)).round() as usize;
+        let revealed = (count as f32 * focus.clamp(0.0, 1.0)).round() as usize;
+        let highlight = Style::default().fg(theme.background).bg(theme.accent);
         // The space between the marker and the title is part of the fill, so
         // there is no unpainted gap after the marker.
-        let highlight = Style::default().fg(theme.background).bg(theme.accent);
         let space = if revealed > 0 { highlight } else { border };
         put_char(buf, rect.x + 1, rect.y, ' ', space);
         for (index, ch) in clipped.chars().enumerate() {
             let style = if index < revealed {
-                Style::default().fg(theme.background).bg(theme.accent)
+                highlight
             } else {
                 Style::default().fg(theme.muted)
             };
             put_char(buf, title_x + index as u16, rect.y, ch, style);
+        }
+        if count > 0 {
+            // One-cell gap after the word, covered by the focus background
+            // once the whole title has been revealed.
+            let gap = if revealed >= count { highlight } else { border };
+            put_char(buf, title_x + count as u16, rect.y, ' ', gap);
         }
     }
 
@@ -346,8 +355,11 @@ mod tests {
     fn draws_title_close_and_action() {
         let buf = paint(Rect::new(0, 0, 30, 6), true, 1.0, Some("graph"));
         let top = row(&buf, 0);
-        assert!(top.starts_with("█ Title─"), "{top}");
+        assert!(top.starts_with("█ Title ─"), "{top}");
         assert!(top.ends_with("[X]─┐"), "{top}");
+        let accent = THEMES[0].accent;
+        assert_eq!(buf[(7, 0)].symbol(), " ", "single gap after the title");
+        assert_eq!(buf[(7, 0)].bg, accent, "gap covered by the focus fill");
         let bottom = row(&buf, 5);
         assert!(bottom.starts_with('└'), "{bottom}");
         assert!(bottom.ends_with("[graph]┘"), "{bottom}");
@@ -367,6 +379,8 @@ mod tests {
         let full = paint(Rect::new(0, 0, 30, 6), true, 1.0, None);
         assert_eq!(full[(5, 0)].bg, accent);
         assert_eq!(full[(2, 0)].fg, THEMES[0].background);
+        assert_eq!(full[(7, 0)].symbol(), " ");
+        assert_eq!(full[(7, 0)].bg, accent);
 
         let none = paint(Rect::new(0, 0, 30, 6), false, 0.0, None);
         assert_ne!(none[(2, 0)].bg, accent);

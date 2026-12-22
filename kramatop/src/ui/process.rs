@@ -89,22 +89,13 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         return;
     }
 
-    let mut actions = [""; 1];
-    let action = app.action_label(Panel::Process);
-    let count = usize::from(action.is_some());
-    if let Some(label) = action {
-        actions[0] = label;
-    }
-    let footer = (!app.search_open() && !app.search_query().is_empty())
-        .then(|| format!("filter: {}", app.search_query()));
-    let inner = frame::render_full(
+    let inner = frame::render(
         f.buffer_mut(),
         area,
         "PROCESSES",
         app.focused_panel() == Panel::Process,
         app.focus_progress(Panel::Process),
-        footer.as_deref(),
-        &actions[..count],
+        app.action_label(Panel::Process),
         theme,
     );
     if inner.width == 0 || inner.height == 0 {
@@ -134,14 +125,19 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         return;
     }
 
-    let columns = Layout::horizontal(widths()).spacing(1).split(inner);
-    let name_width = columns[1].width as usize;
-
     // The header occupies one line; only the remaining rows can be seen.
     let max_rows = inner.height.saturating_sub(1) as usize;
     let cursor = app.process_cursor();
     // Keep the cursor on screen without a separate scroll state.
     let offset = cursor.saturating_sub(max_rows.saturating_sub(1));
+    // A scrollbar takes the last inner column plus a one-cell gap before it.
+    let scrollbar = processes.len() > max_rows && inner.width >= 3;
+    let table_area = Rect {
+        width: inner.width.saturating_sub(if scrollbar { 2 } else { 0 }),
+        ..inner
+    };
+    let columns = Layout::horizontal(widths()).spacing(1).split(table_area);
+    let name_width = columns[1].width as usize;
     let shown = processes.len().saturating_sub(offset).min(max_rows);
     let mut rows: Vec<Row> = Vec::with_capacity(shown);
     let marks = app.process_marks();
@@ -187,9 +183,57 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         }
     }));
     let table = Table::new(rows, widths()).header(header).column_spacing(1);
-    f.render_widget(table, inner);
+    f.render_widget(table, table_area);
+    if scrollbar {
+        render_scrollbar(
+            f.buffer_mut(),
+            inner,
+            processes.len(),
+            max_rows,
+            offset,
+            theme,
+        );
+    }
 
     render_search(f.buffer_mut(), inner, app, theme);
+}
+
+/// Draws the process table's one-column scrollbar: a `║` track down the last
+/// inner column with a solid `█` thumb sized and placed by the visible window.
+fn render_scrollbar(
+    buf: &mut Buffer,
+    inner: Rect,
+    total: usize,
+    body: usize,
+    offset: usize,
+    theme: &Theme,
+) {
+    if body == 0 {
+        return;
+    }
+    let x = inner.right().saturating_sub(1);
+    let track_style = Style::default().fg(theme.muted);
+    let thumb_style = Style::default().fg(theme.text);
+    // The header row is always track; the thumb travels over the body rows.
+    if inner.height > 0 {
+        let cell = &mut buf[(x, inner.y)];
+        cell.set_symbol("║");
+        cell.set_style(track_style);
+    }
+    let thumb_len = ((body * body) / total.max(1)).clamp(1, body);
+    let max_scroll = total.saturating_sub(body).max(1);
+    let max_thumb = body.saturating_sub(thumb_len);
+    let thumb_top = offset.min(max_scroll) * max_thumb / max_scroll;
+    for row in 0..body {
+        let y = inner.y + 1 + row as u16;
+        if y >= inner.bottom() {
+            break;
+        }
+        let thumb = row >= thumb_top && row < thumb_top + thumb_len;
+        let cell = &mut buf[(x, y)];
+        cell.set_symbol(if thumb { "█" } else { "║" });
+        cell.set_style(if thumb { thumb_style } else { track_style });
+    }
 }
 
 /// Draws the one-line search field on the panel's last inner row. The fill
@@ -442,7 +486,7 @@ mod tests {
     }
 
     #[test]
-    fn committed_filter_is_shown_in_the_footer() {
+    fn closing_the_search_bar_clears_the_filter() {
         let processes = vec![
             process(1, "alpha", 2.0, 10, 'R'),
             process(2, "beta", 1.0, 20, 'S'),
@@ -459,14 +503,67 @@ mod tests {
                 ratatui::crossterm::event::KeyModifiers::NONE,
             ));
         }
+        assert!(render_to_string(&app, 80, 12).contains("alpha"));
+        assert!(!render_to_string(&app, 80, 12).contains("beta"));
+
         app.handle_key_event(ratatui::crossterm::event::KeyEvent::new(
             ratatui::crossterm::event::KeyCode::Enter,
             ratatui::crossterm::event::KeyModifiers::NONE,
         ));
+        assert_eq!(app.search_query(), "");
         let text = render_to_string(&app, 80, 12);
-        assert!(text.contains("filter: alp"));
         assert!(text.contains("alpha"));
-        assert!(!text.contains("beta"), "the filter stays applied");
+        assert!(text.contains("beta"), "the full table is back");
+        assert!(!text.contains("filter:"));
+    }
+
+    #[test]
+    fn scrollbar_appears_only_when_rows_overflow_and_tracks_the_window() {
+        let processes: Vec<ProcessInfo> = (0..20)
+            .map(|index| process(index + 1, "worker", 1.0, 1000, 'S'))
+            .collect();
+        let mut app = app(processes);
+        app.resize(Rect::new(0, 0, 80, 12));
+        // 12-row panel: 1 border top + header + 9 body rows + 1 border bottom.
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        terminal
+            .draw(|frame| render(frame, &app, frame.area(), &crate::theme::THEMES[0]))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let bar_x = 78;
+        assert_eq!(buf[(bar_x, 1)].symbol(), "║", "header row is track");
+        assert_eq!(buf[(bar_x, 2)].symbol(), "█", "thumb starts at the top");
+        assert_eq!(buf[(bar_x, 10)].symbol(), "║");
+        // The table leaves a gap before the scrollbar column.
+        assert_eq!(buf[(bar_x - 1, 2)].symbol(), " ");
+
+        // Move the cursor to the bottom; the thumb lands at the last row.
+        for _ in 0..30 {
+            app.handle_key_event(ratatui::crossterm::event::KeyEvent::new(
+                ratatui::crossterm::event::KeyCode::Down,
+                ratatui::crossterm::event::KeyModifiers::NONE,
+            ));
+        }
+        terminal
+            .draw(|frame| render(frame, &app, frame.area(), &crate::theme::THEMES[0]))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        assert_eq!(buf[(bar_x, 10)].symbol(), "█", "thumb reaches the bottom");
+        assert_eq!(buf[(bar_x, 2)].symbol(), "║");
+    }
+
+    #[test]
+    fn short_table_has_no_scrollbar() {
+        let processes = vec![process(1, "alpha", 1.0, 10, 'R')];
+        let app = app(processes);
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        terminal
+            .draw(|frame| render(frame, &app, frame.area(), &crate::theme::THEMES[0]))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        for y in 1..11 {
+            assert_ne!(buf[(78, y)].symbol(), "║", "y = {y}");
+        }
     }
 
     #[test]
