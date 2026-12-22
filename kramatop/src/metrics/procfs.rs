@@ -15,12 +15,12 @@ use super::{
 
 /// Size of a memory page reported by `/proc/<pid>/statm` (resident field).
 const PAGE_SIZE: u64 = 4096;
-/// Maximum process rows kept per sample. A panel shows a few dozen rows at
-/// most, so keeping more only costs memory reads and clones.
+/// Hard cap on process rows kept per sample; the visible row count is
+/// usually much smaller and is supplied by the UI.
 const MAX_PROCESSES: usize = 64;
 /// The process scan is heavier than the rest of a sample; when the refresh
 /// interval is shorter, reuse the last scan and only rescan this often.
-const PROCESS_SAMPLE_MIN: Duration = Duration::from_millis(250);
+const PROCESS_SAMPLE_MIN: Duration = Duration::from_millis(500);
 
 const PROC_STAT: &str = "/proc/stat";
 const PROC_CPUINFO: &str = "/proc/cpuinfo";
@@ -84,6 +84,8 @@ pub struct Procfs {
     process_total_delta: u64,
     /// Last scan result, reused between throttled samples.
     cached_processes: Vec<ProcessInfo>,
+    /// Rows the process panel can show, set by the UI.
+    process_rows: usize,
 }
 
 impl Procfs {
@@ -104,6 +106,7 @@ impl Procfs {
             last_process_scan: None,
             process_total_delta: 0,
             cached_processes: Vec::new(),
+            process_rows: MAX_PROCESSES,
         }
     }
 
@@ -225,7 +228,7 @@ impl Procfs {
                 .partial_cmp(&a.cpu)
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
-        stats.truncate(MAX_PROCESSES);
+        stats.truncate(self.process_rows.min(MAX_PROCESSES));
         for stat in &mut stats {
             self.path_buf.clear();
             let _ = write!(self.path_buf, "/proc/{}/statm", stat.pid);
@@ -304,6 +307,10 @@ impl Metrics for Procfs {
             self.process_total_delta = 0;
         }
         self.process_active = active;
+    }
+
+    fn set_process_rows(&mut self, rows: usize) {
+        self.process_rows = rows.clamp(1, MAX_PROCESSES);
     }
 }
 
@@ -789,6 +796,17 @@ Cached:          150 kB
         // Re-enabling starts from a clean delta map.
         procfs.set_process_active(true);
         assert!(procfs.prev_procs.is_empty());
+    }
+
+    #[test]
+    fn process_rows_are_clamped_to_the_hard_cap() {
+        let mut procfs = Procfs::new();
+        procfs.set_process_rows(7);
+        assert_eq!(procfs.process_rows, 7);
+        procfs.set_process_rows(0);
+        assert_eq!(procfs.process_rows, 1);
+        procfs.set_process_rows(10_000);
+        assert_eq!(procfs.process_rows, MAX_PROCESSES);
     }
 
     #[test]

@@ -86,7 +86,7 @@ different terminal size. Delete the file, pass `--reset-layout`, or use
 
 ## How it stays light
 
-- **procfs sampling** – metrics are read straight from `/proc` on an interval, with no daemon or background collector. Reads reuse their buffers, memory (`statm`) is only read for rows that can be shown, and the heavier process scan is throttled to 250 ms when the refresh interval is shorter.
+- **procfs sampling** – metrics are read straight from `/proc` on an interval, with no daemon or background collector. Reads reuse their buffers, memory (`statm`) is only read for rows that can be shown, and the heavier process scan is throttled to 500 ms when the refresh interval is shorter, and keeps only the rows the process panel can display.
 - **Dirty-frame skipping** – frames are only redrawn when something actually changed.
 - **Allocation-free rendering** – the hot render path reuses buffers instead of allocating per frame.
 - **Idle animations stop** – kramaframe animations come to rest when nothing is happening; even the bar easing redraws only when a visible cell or percentage changes. With nothing animating, the event loop sleeps until the next sample instead of waking every frame, so an idle monitor costs almost nothing.

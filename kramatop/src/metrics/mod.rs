@@ -92,6 +92,10 @@ pub trait Metrics: Send {
     /// Tells the backend whether the process table is visible, so the
     /// per-process `/proc` scan can be skipped while it is hidden.
     fn set_process_active(&mut self, _active: bool) {}
+
+    /// Tells the backend how many process rows can actually be displayed, so
+    /// it does not sort, format and keep hundreds of invisible entries.
+    fn set_process_rows(&mut self, _rows: usize) {}
 }
 
 /// Creates the backend for the current platform.

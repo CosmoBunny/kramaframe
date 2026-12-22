@@ -150,7 +150,9 @@ impl App {
         if first && !self.custom_layout {
             self.tiling = Tiling::default_for(&self.panels, body.width < 80);
         }
-        self.tiling = self.tiling.reconcile(&self.panels, body.width < 80, body);
+        self.tiling =
+            self.tiling
+                .reconcile_focused(&self.panels, body.width < 80, body, Some(self.focused));
         let target = self.tiling.rects(body);
 
         if first || !self.animator.is_running() {
@@ -165,6 +167,7 @@ impl App {
         self.to = target;
         self.anchor_hidden();
         self.update_rects();
+        self.update_metrics_hints();
     }
 
     /// Advances animations and samples metrics when the interval elapsed.
@@ -250,7 +253,9 @@ impl App {
     /// current on-screen rects so mid-flight toggles never snap.
     fn retarget(&mut self) {
         let body = self.body();
-        self.tiling = self.tiling.reconcile(&self.panels, body.width < 80, body);
+        self.tiling =
+            self.tiling
+                .reconcile_focused(&self.panels, body.width < 80, body, Some(self.focused));
         let target = self.tiling.rects(body);
         self.animate_to_targets(target);
     }
@@ -268,15 +273,27 @@ impl App {
                 self.visible[panel.index()] = shown;
             }
         }
-        self.metrics
-            .set_gpu_active(self.panels.is_shown(Panel::Gpu));
-        self.metrics
-            .set_process_active(self.panels.is_shown(Panel::Process));
+        self.update_metrics_hints();
 
         if !self.config.animations {
             self.animator.tick(Duration::from_secs(1));
         }
         self.update_rects();
+    }
+
+    /// Tells the metrics backend what is on screen: hidden panels skip their
+    /// probes and the process scan keeps only as many rows as can be shown.
+    fn update_metrics_hints(&mut self) {
+        self.metrics
+            .set_gpu_active(self.panels.is_shown(Panel::Gpu));
+        let process = self.panels.is_shown(Panel::Process);
+        self.metrics.set_process_active(process);
+        if process {
+            let rows = panel_inner(self.to[Panel::Process.index()])
+                .height
+                .saturating_sub(1) as usize;
+            self.metrics.set_process_rows(rows);
+        }
     }
 
     fn body(&self) -> Rect {
@@ -1888,6 +1905,31 @@ mod tests {
         assert_eq!(after.bottom(), process.y);
         assert_eq!(process.bottom(), 20);
         assert_eq!(ram.right(), 60);
+    }
+
+    #[test]
+    fn new_panel_splits_the_focused_panel_not_the_largest() {
+        let (mut app, _) = make_app();
+        // Focus CPU, close it, then show it again while Process is focused.
+        app.handle_key_event(key(KeyCode::Up, KeyModifiers::ALT));
+        assert_eq!(app.focused_panel(), Panel::Cpu);
+        app.handle_key(KeyCode::Char('x'));
+        settle(&mut app);
+        assert_eq!(app.focused_panel(), Panel::Process);
+        let process = app.panel_rect(Panel::Process);
+        let ram = app.panel_rect(Panel::Ram);
+        assert_eq!(ram.height, process.y, "RAM sits above Process");
+
+        app.handle_key(KeyCode::Char('3'));
+        settle(&mut app);
+        let cpu = app.panel_rect(Panel::Cpu);
+        // The CPU lands inside the old Process box, not beside RAM.
+        assert!(cpu.y >= process.y, "cpu = {cpu:?}, process = {process:?}");
+        assert_eq!(cpu.y, process.y);
+        assert_eq!(cpu.bottom(), process.bottom());
+        assert_eq!(cpu.right(), process.right());
+        assert!(cpu.x > process.x, "cpu should share the bottom row");
+        assert_eq!(app.panel_rect(Panel::Ram), ram);
     }
 
     #[test]

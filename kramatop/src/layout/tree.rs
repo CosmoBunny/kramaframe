@@ -171,12 +171,6 @@ impl Tiling {
         }
     }
 
-    /// Adds/removes leaves until the tree matches `set`, preserving the split
-    /// ratios that are still relevant.
-    pub fn reconcile(&self, set: &PanelSet, narrow: bool, area: Rect) -> Self {
-        self.reconcile_focused(set, narrow, area, None)
-    }
-
     /// Like [`Tiling::reconcile`], but a newly shown panel splits the focused
     /// container when it is visible. That keeps the arrangement anchored to
     /// the box the user is looking at instead of the largest one.
@@ -879,7 +873,7 @@ mod tests {
         let mut panels = PanelSet::default();
         let mut tree = Tiling::default_for(&panels, false);
         panels.toggle(Panel::Gpu, Mode::Detail);
-        tree = tree.reconcile(&panels, false, area);
+        tree = tree.reconcile_focused(&panels, false, area, None);
         assert_eq!(tree.panels().len(), 4);
         let rects = tree.rects(area);
         assert_eq!(
@@ -887,7 +881,7 @@ mod tests {
             (area.width as u32) * (area.height as u32)
         );
         panels.toggle(Panel::Gpu, Mode::Detail);
-        tree = tree.reconcile(&panels, false, area);
+        tree = tree.reconcile_focused(&panels, false, area, None);
         assert_eq!(tree.panels().len(), 3);
         assert!(!tree.contains(Panel::Gpu));
     }
@@ -957,9 +951,9 @@ mod tests {
         let mut tall = PanelSet::empty();
         tall.set(Panel::Process, Mode::Detail);
         let area = Rect::new(0, 0, 30, 40);
-        let tree = Tiling::Empty.reconcile(&tall, false, area);
+        let tree = Tiling::Empty.reconcile_focused(&tall, false, area, None);
         tall.set(Panel::Net, Mode::Detail);
-        let tree = tree.reconcile(&tall, false, area);
+        let tree = tree.reconcile_focused(&tall, false, area, None);
         let rects = tree.rects(area);
         let net = rects[Panel::Net.index()];
         let process = rects[Panel::Process.index()];
@@ -972,9 +966,9 @@ mod tests {
         let mut wide = PanelSet::empty();
         wide.set(Panel::Process, Mode::Detail);
         let area = Rect::new(0, 0, 120, 20);
-        let tree = Tiling::Empty.reconcile(&wide, false, area);
+        let tree = Tiling::Empty.reconcile_focused(&wide, false, area, None);
         wide.set(Panel::Net, Mode::Detail);
-        let tree = tree.reconcile(&wide, false, area);
+        let tree = tree.reconcile_focused(&wide, false, area, None);
         let rects = tree.rects(area);
         let net = rects[Panel::Net.index()];
         let process = rects[Panel::Process.index()];
