@@ -246,13 +246,7 @@ impl Tiling {
             .unwrap_or_else(|| self.panels()[0]);
         let path = self.path_to(target).unwrap_or_default();
         let rect = rects[target.index()];
-        // A new container follows the major axis of the space it replaces:
-        // tall spaces stack (vertical split), wide ones sit side by side.
-        let split = if narrow || rect.height > rect.width {
-            Split::Rows
-        } else {
-            Split::Columns
-        };
+        let split = self.split_for(&path, rect, narrow);
         self.split_leaf(&path, split, 0.5, Self::Leaf(panel))
     }
 
@@ -295,6 +289,31 @@ impl Tiling {
             }
         }
         Some(node)
+    }
+
+    /// Orientation for a new container carved out of the leaf at `path`.
+    ///
+    /// A tall box always stacks. Otherwise the split alternates with the
+    /// parent one, which turns a wide terminal into a balanced grid instead
+    /// of an ever-growing row of narrow columns. The root of a wide screen
+    /// starts side by side.
+    fn split_for(&self, path: &[usize], rect: Rect, narrow: bool) -> Split {
+        if narrow || rect.height > rect.width {
+            return Split::Rows;
+        }
+        if path.is_empty() {
+            return Split::Columns;
+        }
+        match self.node_at(&path[..path.len() - 1]) {
+            Some(Tiling::Split {
+                split: Split::Columns,
+                ..
+            }) => Split::Rows,
+            Some(Tiling::Split {
+                split: Split::Rows, ..
+            }) => Split::Columns,
+            _ => Split::Columns,
+        }
     }
 
     fn split_leaf(&self, path: &[usize], split: Split, ratio: f32, added: Tiling) -> Self {
@@ -871,6 +890,38 @@ mod tests {
         tree = tree.reconcile(&panels, false, area);
         assert_eq!(tree.panels().len(), 3);
         assert!(!tree.contains(Panel::Gpu));
+    }
+
+    #[test]
+    fn wide_layouts_alternate_instead_of_growing_one_row() {
+        let area = Rect::new(0, 0, 120, 40);
+        let mut set = PanelSet::empty();
+        set.set(Panel::Process, Mode::Detail);
+        let mut tree = Tiling::Empty.reconcile_focused(&set, false, area, Some(Panel::Process));
+
+        set.set(Panel::Net, Mode::Detail);
+        tree = tree.reconcile_focused(&set, false, area, Some(Panel::Process));
+        // Root split on a wide screen is side by side.
+        let rects = tree.rects(area);
+        assert_eq!(rects[Panel::Net.index()].y, rects[Panel::Process.index()].y);
+
+        // The next container alternates to stacked inside Net.
+        set.set(Panel::Cpu, Mode::Detail);
+        tree = tree.reconcile_focused(&set, false, area, Some(Panel::Net));
+        let rects = tree.rects(area);
+        let net = rects[Panel::Net.index()];
+        let cpu = rects[Panel::Cpu.index()];
+        assert_eq!(cpu.x, net.x);
+        assert!(cpu.y == net.bottom() || net.y == cpu.bottom());
+
+        // Then back to side by side.
+        set.set(Panel::Ram, Mode::Detail);
+        tree = tree.reconcile_focused(&set, false, area, Some(Panel::Cpu));
+        let rects = tree.rects(area);
+        let cpu = rects[Panel::Cpu.index()];
+        let ram = rects[Panel::Ram.index()];
+        assert_eq!(ram.y, cpu.y);
+        assert!(ram.x == cpu.right() || cpu.x == ram.right());
     }
 
     #[test]
