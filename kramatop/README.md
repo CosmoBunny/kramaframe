@@ -101,8 +101,8 @@ an inverted block cursor with no underline. The caret moves freely through the
 query (`←`/`→`, `Home`/`End`) and edits happen at its position; long queries
 scroll inside the field. The filter matches a name substring or a PID, and
 closing the field clears it automatically. When the table has more rows than
-fit, a one-column scrollbar (`║` track, `█` thumb) sits inside the right edge;
-`↑`/`↓`, `j`/`k` and the mouse wheel scroll the window. `Shift+M` closes
+fit, the panel's right border becomes a scrollbar (`║` track, `█` thumb) with
+no extra column; `↑`/`↓`, `j`/`k` and the mouse wheel scroll the window. `Shift+M` closes
 overlays, and the palette gained `text` and `surface` roles for primary text
 and raised neutral backgrounds.
 
