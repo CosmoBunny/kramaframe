@@ -79,25 +79,26 @@ and labels are eased from the same values so numbers and bars stay in sync.
 Graph panels auto-range from the retained history: the left axis shows the
 usage or rate scale (always from `0`), the right axis the secondary scale
 (temperature, cached memory or peak rate) between its observed minimum and
-maximum. Ranges are recomputed once per sample, never per frame. Samples are
-placed by time over a fixed 60 s window, so the plot scrolls with the clock
-even between samples instead of jumping when a sample arrives; each graph
-reuses a ring of rendered columns rather than rescanning history.
+maximum. Ranges are recomputed once per sample, never per frame. Each row of
+the plot is a sample pushed onto the right edge, so the strip scrolls left as
+new samples arrive and stays still in between (btop style). A ring of rendered
+plots is reused between samples instead of rescanning history.
 
 The process `STATE` column is a five-step sparkline of recent activity: the
 state letter sets a baseline and relative CPU raises it, so a process climbs
 `▁▂▃▅▇` as it gets busier.
 
-The CPU graph also carries a small thread box on its right: one entry per
-core with the thread index, a usage bar and a temperature bar
-(`0▃▄  1█▅`). Index columns widen evenly for two- and three-digit thread
-numbers, and the total CPU percentage and temperature sit on the box's top
-border.
+The CPU graph also carries a small thread box on its right with one line per
+core: the thread index on a light background, a gray-backed cyan usage
+sparkline, then the gray-backed temperature (heat-coloured) and usage. Index
+columns widen evenly for two- and three-digit thread numbers. Total CPU
+percentage sits on the box's top border and the observed temperature range on
+its bottom border.
 
 Memory sizes and network rates use `K`/`M`/`G`/`T` units instead of
 `KiB`/`MiB` suffixes. Summary labels keep aligned columns (`43.4    K`) while
 the process table uses compact values (`48.0 M`) so the unit stays next to
-the number.
+the number, right-aligned in the `MEM` column so digits and units line up.
 
 ## Session layout
 

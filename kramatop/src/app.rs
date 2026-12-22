@@ -815,11 +815,6 @@ impl App {
         &self.history
     }
 
-    /// Time since startup, driving the time-based graph axes.
-    pub fn elapsed(&self) -> Duration {
-        self.elapsed
-    }
-
     pub fn interval(&self) -> Duration {
         self.config.interval
     }

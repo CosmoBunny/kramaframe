@@ -18,94 +18,49 @@ pub const CAPACITY: usize = 512;
 /// A fixed-capacity ring of `f32` samples.
 pub struct Series {
     data: Vec<f32>,
-    /// Sample time in milliseconds, parallel to `data`.
-    times: Vec<u64>,
     head: usize,
     len: usize,
-    /// Time of the newest sample, used by the timestamp-free [`push`].
-    last_time: u64,
 }
 
 impl Series {
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             data: vec![0.0; capacity],
-            times: vec![0; capacity],
             head: 0,
             len: 0,
-            last_time: 0,
         }
     }
 
-    /// Pushes a sample one second after the previous one. Tests and callers
-    /// without a clock use this; the app pushes real timestamps.
+    /// Pushes a sample. The time argument is accepted so callers can keep
+    /// stamping samples without the series retaining a clock.
     #[cfg(test)]
     pub fn push(&mut self, value: f32) {
-        let time = self.last_time.saturating_add(1000);
-        self.push_at(value, time);
+        self.push_at(value, 0);
     }
 
-    /// Pushes a sample taken at `time_ms`.
-    pub fn push_at(&mut self, value: f32, time_ms: u64) {
+    /// Pushes a sample taken at `_time_ms`.
+    pub fn push_at(&mut self, value: f32, _time_ms: u64) {
         if self.data.is_empty() {
             return;
         }
         self.data[self.head] = value;
-        self.times[self.head] = time_ms;
-        self.last_time = time_ms;
         self.head = (self.head + 1) % self.data.len();
         self.len = (self.len + 1).min(self.data.len());
     }
 
-    /// Time of the sample at `index`, `0` being the oldest retained.
-    pub fn time_at(&self, index: usize) -> Option<u64> {
-        if index >= self.len {
-            return None;
-        }
-        let start = (self.head + self.data.len() - self.len) % self.data.len();
-        Some(self.times[(start + index) % self.data.len()])
-    }
-
-    /// Folds the retained samples into `out` by time: column `i` is the
-    /// sample held at that instant, so the result is a continuous strip
-    /// instead of isolated spikes. Samples older than the window expire.
-    pub fn columns(&self, width: usize, now_ms: u64, window_ms: u64, out: &mut [f32]) {
-        out.fill(0.0);
-        if width == 0 || window_ms == 0 || self.len == 0 {
+    /// Copies the newest `width` samples into `out`, newest at the right
+    /// edge. Older samples shift left as new ones arrive, so a graph built
+    /// from this scrolls like btop instead of being resampled every frame.
+    pub fn strip(&self, width: usize, out: &mut [f32]) {
+        let width = width.min(out.len());
+        out[..width].fill(0.0);
+        if width == 0 || self.len == 0 {
             return;
         }
-        let out = &mut out[..width];
-        // Signed start: before the window has filled, the newest sample sits
-        // at the right edge and the graph grows leftwards from it.
-        let start = now_ms as i64 - window_ms as i64;
-        let mut next = 0;
-        let mut held: Option<(i64, f32)> = None;
-
-        for (column, slot) in out.iter_mut().enumerate() {
-            // Right edge of the column (inclusive); the last column ends at
-            // `now`, so a brand-new sample is visible immediately.
-            let time = if column + 1 == width {
-                now_ms as i64
-            } else {
-                start + ((column as u64 + 1) * window_ms / width as u64) as i64 - 1
-            };
-            while next < self.len {
-                let Some(sample_time) = self.time_at(next) else {
-                    break;
-                };
-                if sample_time as i64 > time {
-                    break;
-                }
-                held = Some((sample_time as i64, self.get(next).unwrap_or(0.0)));
-                next += 1;
-            }
-            // A held value older than the whole window has scrolled out.
-            if held.is_some_and(|(held_time, _)| held_time + (window_ms as i64) < now_ms as i64) {
-                held = None;
-            }
-            if let Some((_, value)) = held {
-                *slot = value;
-            }
+        let take = self.len.min(width);
+        let skipped = self.len - take;
+        for slot in 0..take {
+            out[width - take + slot] = self.get(skipped + slot).unwrap_or(0.0);
         }
     }
 
@@ -522,42 +477,32 @@ mod tests {
     }
 
     #[test]
-    fn columns_follow_time_not_sample_count() {
-        let mut series = Series::with_capacity(8);
-        series.push_at(1.0, 0);
-        series.push_at(2.0, 1000);
-        series.push_at(9.0, 1500);
-        series.push_at(3.0, 2000);
+    fn strip_pins_the_newest_sample_to_the_right() {
+        let mut series = Series::with_capacity(4);
+        series.push(1.0);
+        series.push(2.0);
 
-        let mut out = [0.0; 4];
-        // Window 0..=4000, ending now: each column holds the sample at that
-        // instant, so the plot is a continuous strip.
-        series.columns(4, 4000, 4000, &mut out);
-        assert_eq!(out, [1.0, 9.0, 3.0, 3.0]);
+        let mut out = [0.0; 5];
+        series.strip(5, &mut out);
+        assert_eq!(out, [0.0, 0.0, 0.0, 1.0, 2.0]);
 
-        // Time moved on: old samples expire instead of stretching.
-        series.columns(4, 20_000, 4000, &mut out);
-        assert_eq!(out, [0.0; 4]);
+        // A full strip scrolls: the newest stays on the right and the oldest
+        // falls off the left.
+        series.push(3.0);
+        series.push(4.0);
+        series.push(5.0);
+        series.strip(3, &mut out);
+        assert_eq!(&out[..3], &[3.0, 4.0, 5.0]);
     }
 
     #[test]
-    fn a_single_sample_grows_from_the_right() {
-        let mut series = Series::with_capacity(4);
-        series.push_at(0.5, 0);
-        let mut out = [0.0; 8];
-        series.columns(8, 0, 60_000, &mut out);
-        assert_eq!(out[7], 0.5, "the newest sample starts at the right edge");
-        assert_eq!(
-            out[..7],
-            [0.0; 7],
-            "nothing is painted into the future-past"
-        );
-        // Once the window has passed it, the strip fills the width.
-        series.columns(8, 60_000, 60_000, &mut out);
-        assert_eq!(out, [0.5; 8]);
-        // And then scrolls out completely.
-        series.columns(8, 60_001, 60_000, &mut out);
-        assert_eq!(out, [0.0; 8]);
+    fn strip_handles_empty_and_zero_width() {
+        let series = Series::with_capacity(4);
+        let mut out = [7.0; 3];
+        series.strip(3, &mut out);
+        assert_eq!(out, [0.0; 3]);
+        series.strip(0, &mut out);
+        assert_eq!(out, [0.0; 3]);
     }
 
     #[test]
