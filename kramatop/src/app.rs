@@ -1115,9 +1115,11 @@ impl App {
         self.disk_selected
     }
 
-    /// The mount the disk panel is showing, if any.
+    /// The storage device the disk panel is showing, if any.
     pub fn selected_storage(&self) -> Option<&crate::metrics::DiskStorage> {
-        self.snapshot.disk.storages.get(self.disk_selected)
+        let storages = &self.snapshot.disk.storages;
+        let index = self.disk_selected.min(storages.len().saturating_sub(1));
+        storages.get(index)
     }
 
     pub fn interval(&self) -> Duration {

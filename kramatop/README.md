@@ -54,12 +54,12 @@ cargo build --release -p kramatop
 | `Shift`+arrows | Move the named border one cell; if it is pinned, the opposite shared border moves instead. |
 | `Shift+Alt`+arrows | Swap the focused panel with its neighbour in that direction. |
 | `x` | Close the focused panel. |
-| `Enter` | Run the focused panel's primary action (detail/graph toggle). It does not open the menu for processes. |
+| `Enter` | Run the focused panel's primary action (detail/graph toggle). |
 | `r` | Reset the layout to the balanced default tiling. |
 | Mouse | Click to focus, click `[X]` to close, click `[action]` to toggle, drag borders/corners to resize, drag the body onto another panel to swap. |
 | `f` | Open the process search (name or PID). `←`/`→` (or `Home`/`End`) move the caret, `Backspace`/`Delete` edit at it, `Enter` commits the filter so results can be selected, `Esc` clears it. |
 | `P` / `N` / `C` / `M` / `S` | Sort the process table by PID, name, CPU, memory or state; press the same letter again to flip the direction. |
-| `↑`/`↓`, `j`/`k` | Move the process cursor or the disk mount selection (when that panel has focus). |
+| `↑`/`↓`, `j`/`k` | Move the process cursor or the selected disk device (when that panel has focus). |
 | `Space` | Mark or unmark the process under the cursor. |
 | `Shift+M` | Close the topmost overlay, like `Esc`. |
 | `q`, `Ctrl-C` | Quit. |
@@ -121,21 +121,23 @@ would get too narrow). The axis maximum and current total CPU percentage (or
 frequency in `freq` view) sit on the box's top border, and the observed
 temperature range on its bottom border. The bottom border of the panel itself
 shows the short CPU model and clock speed (`[i5-4210U @ 2.70 GHz]`) on the
-left and a `[freq]` button on the right; `f` swaps the upper graph between CPU
-usage and clock speed while the lower temperature graph stays in place.
+left and a `[freq]` button on the right (the CPU graph has no `[detail]`
+button); `f` swaps the upper graph between CPU usage and clock speed while the
+lower temperature graph stays in place.
 
 The disk panel groups real mounted filesystems by whole storage device
 (`sda`, `nvme0n1`; pseudo filesystems and duplicate bind mounts are dropped),
-with the device holding `/` first. The selected device's capacity sits in a
-fixed floppy icon with a three-row usage bar in its inner window; the margin
-that the original art drew as `*` (available space) is a gray surface instead
-of a glyph, and the rest of the interior stays transparent. There is no
-separate usage bar beside it. The storage name, mounted-filesystem count,
-used/total, free space and percentage sit beside it, and `↑`/`↓` (or `j`/`k`)
-walk the devices. Its graph mirrors I/O on top (aggregate read/write from
-`/proc/diskstats`) and the selected device's usage history below; the footer
-summarizes drive health from NVMe sysfs attributes or a cached background
-`smartctl -A` probe.
+with the device holding `/` first, and `↑`/`↓` (or `j`/`k`) change the
+selected device. The selected device is drawn as a floppy icon: a solid light
+body with a boxed capacity tag (for example `512GB`) and a three-row usage bar
+in its inner window. The margin the original art drew as `*` means available
+space and is painted as a gray surface background, not a star glyph, and the
+interior is otherwise transparent. There is no separate long usage bar beside
+the floppy. Beside it are the storage name, mounted filesystem count,
+used/total, free space and percentage. The Disk graph shows aggregate
+read/write I/O on top (from `/proc/diskstats`) and the selected device's usage
+history below; the footer shows drive health from NVMe sysfs or a cached
+background `smartctl -A` probe.
 
 Memory sizes and network rates use `K`/`M`/`G`/`T` units instead of
 `KiB`/`MiB` suffixes. Summary labels keep aligned columns (`43.4    K`) while

@@ -343,6 +343,22 @@ mod tests {
     }
 
     #[test]
+    fn focus_bar_covers_the_disk_panel() {
+        let mut anim = Animator::new();
+        anim.toggle_focus(Panel::Disk, true);
+        run(&mut anim, 20);
+        assert!((anim.focus(Panel::Disk) - 1.0).abs() < 1e-3);
+        anim.toggle_focus(Panel::Disk, false);
+        run(&mut anim, 20);
+        assert!(anim.focus(Panel::Disk) < 1e-3);
+
+        // The panel fade timeline must know about every panel too.
+        anim.toggle_panel(Panel::Disk, true);
+        run(&mut anim, 20);
+        assert!((anim.panel(Panel::Disk) - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
     fn bar_easing_does_not_need_full_rate() {
         let mut anim = Animator::new();
         anim.restart_bars(Duration::from_millis(1000));

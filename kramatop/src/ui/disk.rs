@@ -1,8 +1,8 @@
-//! Mounted filesystems: a floppy gauge for the selected mount and its details.
+//! Storage devices: a floppy gauge for the selected device and its details.
 //!
-//! `↑`/`↓` walk the real mounts collected by the metrics backend. The floppy is
-//! a fixed icon whose inner label bar grows with used space; `*` marks the free
-//! margin around the disk body.
+//! `↑`/`↓` walk the devices collected by the metrics backend. The floppy is a
+//! fixed icon whose inner usage bar grows with used space; the margin around
+//! the disk body is painted as a gray surface for available space.
 
 use core::fmt::Write as _;
 
@@ -104,10 +104,26 @@ fn short_size(bytes: u64) -> SmallStr<8> {
     out
 }
 
+/// Capacity text for the floppy tag: exactly five cells, with a `B` suffix so
+/// `512G` reads `512GB` like the art.
+fn capacity_text(bytes: u64) -> SmallStr<8> {
+    let short = short_size(bytes);
+    let text = short.as_str();
+    let mut out = SmallStr::<8>::new();
+    let _ = write!(out, "{text}");
+    if !text.ends_with('B') && text.chars().count() < 5 {
+        let _ = write!(out, "B");
+    }
+    while out.as_str().chars().count() < 5 {
+        let _ = write!(out, " ");
+    }
+    out
+}
+
 /// Draws the floppy icon from the supplied art: a solid body, a capacity tag
-/// and a three-row usage bar in the inner window. The `*` margin of the art
-/// means available space, so it is painted as a gray surface instead of a
-/// glyph; the rest of the interior stays transparent.
+/// and a three-row usage bar in the inner window. The margin of the art means
+/// available space, so it is painted as a gray surface instead of a glyph; the
+/// rest of the interior stays transparent.
 fn draw_floppy(buf: &mut Buffer, area: Rect, storage: &DiskStorage, theme: &Theme) {
     let width = area.width.min(FLOPPY_WIDTH);
     let height = area.height.min(FLOPPY_HEIGHT);
@@ -119,26 +135,25 @@ fn draw_floppy(buf: &mut Buffer, area: Rect, storage: &DiskStorage, theme: &Them
     } else {
         (storage.used as f32 / storage.total as f32).clamp(0.0, 1.0)
     };
-    let body = Style::default().fg(theme.secondary);
+    let body = Style::default().fg(theme.text);
     let free = Style::default().bg(theme.surface);
-    let label_style = Style::default().fg(theme.background).bg(theme.secondary);
-    let bar_style = Style::default().fg(theme.accent);
+    // Only the value is inverted: dark text on a primary-colored fill.
+    let value_style = Style::default().fg(theme.background).bg(theme.text);
+    let bar_style = Style::default().fg(theme.text);
 
     let inner_w = width as usize;
     for y in 0..height {
         for x in 0..width {
-            let (symbol, style) = match (x, y) {
-                (_, 0) => ("█", body),
-                (_, 7) if y == height - 1 => {
-                    if x < 10 {
-                        ("█", body)
-                    } else {
-                        (" ", free)
-                    }
-                }
-                (0 | 1, _) => ("█", body),
-                (16 | 17, 1..=6) => (" ", free),
-                _ => (" ", Style::default()),
+            let (symbol, style) = if y == 0 {
+                ("█", body)
+            } else if y == height - 1 {
+                if x < 10 { ("█", body) } else { (" ", free) }
+            } else if x < 2 {
+                ("█", body)
+            } else if x >= 16 {
+                (" ", free)
+            } else {
+                (" ", Style::default())
             };
             let cell = &mut buf[(area.x + x, area.y + y)];
             cell.set_symbol(symbol);
@@ -146,17 +161,24 @@ fn draw_floppy(buf: &mut Buffer, area: Rect, storage: &DiskStorage, theme: &Them
         }
     }
 
-    // Capacity tag on the third row, matching `█512GB██` in the art.
-    if height >= 3 && inner_w >= 9 {
-        let capacity = short_size(storage.total);
-        let text = capacity.as_str();
-        let start = 5usize.min(inner_w.saturating_sub(text.chars().count() + 3));
-        buf.set_string(
-            area.x + start as u16,
-            area.y + 2,
-            format!("█{text}██"),
-            label_style,
-        );
+    // Capacity tag on the third row, matching `█512GB██` in the art: a light
+    // body-colored box around five highlighted text cells.
+    if height >= 3 && inner_w >= 13 {
+        let capacity = capacity_text(storage.total);
+        let y = area.y + 2;
+        let x = area.x + 5;
+        buf[(x, y)].set_symbol("█");
+        buf[(x, y)].set_style(body);
+        for (offset, ch) in capacity.as_str().chars().enumerate() {
+            let cell = &mut buf[(x + 1 + offset as u16, y)];
+            cell.set_symbol(&ch.to_string());
+            cell.set_style(value_style);
+        }
+        for dx in 6..8 {
+            let cell = &mut buf[(x + dx, y)];
+            cell.set_symbol("█");
+            cell.set_style(body);
+        }
     }
 
     // Three rows of eight cells: the filled share of 24 slots, row-major.
@@ -166,12 +188,16 @@ fn draw_floppy(buf: &mut Buffer, area: Rect, storage: &DiskStorage, theme: &Them
         for row in 0..3 {
             for cell in 0..8 {
                 let slot = row * 8 + cell;
-                let glyph = if slot < filled { "▀" } else { " " };
+                let (glyph, style) = if slot < filled {
+                    ("▀", bar_style)
+                } else {
+                    (" ", Style::default())
+                };
                 let x = area.x + 5 + cell as u16;
                 let y = area.y + 3 + row as u16;
                 let target = &mut buf[(x, y)];
                 target.set_symbol(glyph);
-                target.set_style(bar_style);
+                target.set_style(style);
             }
         }
     }
@@ -242,7 +268,7 @@ fn draw_details(
         y += 1;
     }
 
-    // No separate usage bar: the floppy's ring chart is the usage gauge.
+    // No separate usage bar: the floppy's three-row bar is the usage gauge.
     if y < area.bottom() {
         buf.set_stringn(
             area.x,
@@ -341,6 +367,24 @@ mod tests {
             .collect()
     }
 
+    /// The floppy sits in the top-left of the panel interior, just inside the
+    /// border: one cell in from each edge.
+    const FLOPPY_X: u16 = 1;
+    const FLOPPY_Y: u16 = 1;
+
+    fn render_buffer(app: &App, width: u16, height: u16) -> Buffer {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| render(frame, app, frame.area(), &crate::theme::THEMES[0]))
+            .unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    fn large_app() -> App {
+        let gib = 1024 * 1024 * 1024;
+        app(vec![storage("sda", 512 * gib, 400 * gib)])
+    }
+
     #[test]
     fn short_size_fits_the_label_window() {
         assert_eq!(short_size(0).as_str(), "0B");
@@ -412,5 +456,122 @@ mod tests {
         let text = render_to_string(&app, 30, 10);
         assert!(!text.contains('*'));
         assert!(text.contains("50% used"), "details missing:\n{text}");
+    }
+
+    #[test]
+    fn floppy_never_draws_literal_stars() {
+        let text = render_to_string(&large_app(), 60, 14);
+        assert!(
+            !text.contains('*'),
+            "available space must be a gray surface, not '*':\n{text}"
+        );
+    }
+
+    #[test]
+    fn floppy_right_margin_is_a_gray_surface() {
+        let buf = render_buffer(&large_app(), 60, 14);
+        let cell = &buf[(FLOPPY_X + 17, FLOPPY_Y + 2)];
+        assert_eq!(cell.symbol(), " ");
+        assert_eq!(cell.bg, crate::theme::THEMES[0].surface);
+    }
+
+    #[test]
+    fn floppy_body_uses_the_primary_text_color() {
+        let buf = render_buffer(&large_app(), 60, 14);
+        assert_eq!(buf[(FLOPPY_X, FLOPPY_Y)].fg, crate::theme::THEMES[0].text);
+        assert_eq!(
+            buf[(FLOPPY_X + 1, FLOPPY_Y + 3)].fg,
+            crate::theme::THEMES[0].text
+        );
+    }
+
+    #[test]
+    fn floppy_usage_bar_spans_three_rows() {
+        let buf = render_buffer(&large_app(), 60, 14);
+        // 400/512 GiB fills most of the 24 slots, so every row gets some fill.
+        for row in 0..3 {
+            let y = FLOPPY_Y + 3 + row;
+            let filled = (0..8)
+                .filter(|cell| buf[(FLOPPY_X + 5 + cell, y)].symbol() == "▀")
+                .count();
+            assert!(filled > 0, "row {row} has no filled cells");
+            assert_eq!(buf[(FLOPPY_X + 5, y)].fg, crate::theme::THEMES[0].text);
+        }
+        let total = (0..3)
+            .flat_map(|row| (0..8).map(move |cell| (row, cell)))
+            .filter(|&(row, cell)| buf[(FLOPPY_X + 5 + cell, FLOPPY_Y + 3 + row)].symbol() == "▀")
+            .count();
+        let expected = (400.0_f32 / 512.0 * 24.0).round() as usize;
+        assert_eq!(total, expected);
+        // Empty slots stay transparent rather than picking up the margin gray.
+        let empty = &buf[(FLOPPY_X + 5 + 7, FLOPPY_Y + 5)];
+        assert_eq!(empty.symbol(), " ");
+        assert_ne!(empty.bg, crate::theme::THEMES[0].surface);
+    }
+
+    #[test]
+    fn floppy_body_matches_the_art_outline() {
+        let buf = render_buffer(&large_app(), 60, 14);
+        // Top row is solid across the full 18 cells.
+        for x in 0..18 {
+            assert_eq!(buf[(FLOPPY_X + x, FLOPPY_Y)].symbol(), "█", "x = {x}");
+        }
+        // Left edge is two cells wide on every row below it.
+        for y in 1..8 {
+            for x in 0..2 {
+                assert_eq!(buf[(FLOPPY_X + x, FLOPPY_Y + y)].symbol(), "█");
+            }
+        }
+        // Bottom row is solid for ten cells, then the gray margin.
+        for x in 0..10 {
+            assert_eq!(buf[(FLOPPY_X + x, FLOPPY_Y + 7)].symbol(), "█", "x = {x}");
+        }
+    }
+
+    #[test]
+    fn floppy_available_margin_is_gray_only_where_the_art_has_stars() {
+        let buf = render_buffer(&large_app(), 60, 14);
+        let surface = crate::theme::THEMES[0].surface;
+        for y in 1..=6 {
+            for x in 16..18 {
+                let cell = &buf[(FLOPPY_X + x, FLOPPY_Y + y)];
+                assert_eq!(cell.symbol(), " ", "x = {x}, y = {y}");
+                assert_eq!(cell.bg, surface, "x = {x}, y = {y}");
+            }
+        }
+        for x in 10..18 {
+            let cell = &buf[(FLOPPY_X + x, FLOPPY_Y + 7)];
+            assert_eq!(cell.symbol(), " ");
+            assert_eq!(cell.bg, surface, "x = {x}");
+        }
+        // The interior is not painted with the margin gray.
+        assert_ne!(buf[(FLOPPY_X + 8, FLOPPY_Y + 1)].bg, surface);
+    }
+
+    #[test]
+    fn floppy_usage_bar_handles_empty_and_full() {
+        let gib = 1024 * 1024 * 1024;
+        let empty = render_buffer(&app(vec![storage("sda", 512 * gib, 0)]), 60, 14);
+        let full = render_buffer(&app(vec![storage("sda", 512 * gib, 512 * gib)]), 60, 14);
+        for row in 0..3 {
+            let y = FLOPPY_Y + 3 + row;
+            for cell in 0..8 {
+                assert_eq!(empty[(FLOPPY_X + 5 + cell, y)].symbol(), " ");
+                assert_eq!(full[(FLOPPY_X + 5 + cell, y)].symbol(), "▀");
+            }
+        }
+    }
+
+    #[test]
+    fn floppy_capacity_tag_shows_a_large_total() {
+        let buf = render_buffer(&large_app(), 60, 14);
+        let tag: String = (5..13)
+            .map(|dx| buf[(FLOPPY_X + dx, FLOPPY_Y + 2)].symbol())
+            .collect();
+        assert_eq!(tag, "█512GB██", "capacity tag: {tag:?}");
+        let theme = &crate::theme::THEMES[0];
+        assert_eq!(buf[(FLOPPY_X + 5, FLOPPY_Y + 2)].fg, theme.text);
+        assert_eq!(buf[(FLOPPY_X + 6, FLOPPY_Y + 2)].bg, theme.text);
+        assert_eq!(buf[(FLOPPY_X + 6, FLOPPY_Y + 2)].fg, theme.background);
     }
 }
