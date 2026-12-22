@@ -36,7 +36,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         app.displayed().gpu,
         app.focused_panel() == Panel::Gpu,
         app.focus_progress(Panel::Gpu),
-        app.action_label(Panel::Gpu),
+        app.action_labels(Panel::Gpu),
         theme,
     );
 }
@@ -49,7 +49,7 @@ fn draw(
     displayed_usage: f32,
     focused: bool,
     focus: f32,
-    action: Option<&str>,
+    actions: &[&str],
     theme: &Theme,
 ) {
     // Never hand the frame an out-of-bounds area.
@@ -58,7 +58,7 @@ fn draw(
         return;
     }
 
-    let inner = frame::render(buf, area, "GPU", focused, focus, action, theme);
+    let inner = frame::render(buf, area, "GPU", focused, focus, actions, theme);
     if inner.width == 0 || inner.height == 0 {
         return;
     }

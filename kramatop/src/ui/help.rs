@@ -12,7 +12,7 @@ const TARGET_WIDTH: u16 = 48;
 
 /// Key hints, padded so the description column lines up.
 const KEYS: [(&str, &str); 21] = [
-    ("m               ", "menu / close overlay"),
+    ("m / esc         ", "menu / close overlay"),
     ("1 - 6           ", "cpu/process/ram/net/disk/gpu"),
     ("left/right      ", "menu mode / search cursor"),
     ("- / +           ", "refresh interval"),
@@ -28,7 +28,7 @@ const KEYS: [(&str, &str); 21] = [
     ("x / enter       ", "close / action"),
     ("r               ", "reset layout"),
     ("mouse           ", "drag edge resize, body swap"),
-    ("alt+f           ", "search processes"),
+    ("f               ", "search processes"),
     ("P/N/C/M/S       ", "sort process column"),
     ("space           ", "mark process row"),
     ("up/down, j/k    ", "move process / disk mount"),

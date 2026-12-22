@@ -68,7 +68,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         app.displayed(),
         app.focused_panel() == Panel::Cpu,
         app.focus_progress(Panel::Cpu),
-        app.action_label(Panel::Cpu),
+        app.action_labels(Panel::Cpu),
         theme,
     );
 }
@@ -81,14 +81,14 @@ fn draw(
     values: &BarValues,
     focused: bool,
     focus: f32,
-    action: Option<&str>,
+    actions: &[&str],
     theme: &Theme,
 ) {
     if area.width == 0 || area.height == 0 {
         return;
     }
 
-    let inner = frame::render(buf, area, "CPU", focused, focus, action, theme);
+    let inner = frame::render(buf, area, "CPU", focused, focus, actions, theme);
     if inner.width == 0 || inner.height == 0 {
         return;
     }
@@ -182,7 +182,7 @@ mod tests {
                     &values,
                     false,
                     0.0,
-                    None,
+                    &[],
                     &THEMES[0],
                 )
             })

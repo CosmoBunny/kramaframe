@@ -14,7 +14,7 @@ use ratatui::style::Style;
 use crate::app::App;
 use crate::fmt::SmallStr;
 use crate::layout::Panel;
-use crate::metrics::DiskMount;
+use crate::metrics::DiskStorage;
 use crate::theme::Theme;
 use crate::ui::bar;
 use crate::ui::frame;
@@ -35,14 +35,14 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         "DISKS",
         app.focused_panel() == Panel::Disk,
         app.focus_progress(Panel::Disk),
-        app.action_label(Panel::Disk),
+        app.action_labels(Panel::Disk),
         theme,
     );
     if inner.width == 0 || inner.height == 0 {
         return;
     }
     let disk = &app.snapshot().disk;
-    if disk.mounts.is_empty() {
+    if disk.storages.is_empty() {
         draw_message(
             f.buffer_mut(),
             inner,
@@ -51,8 +51,8 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         );
         return;
     }
-    let selected = app.disk_selected().min(disk.mounts.len() - 1);
-    let Some(mount) = app.selected_mount() else {
+    let selected = app.disk_selected().min(disk.storages.len() - 1);
+    let Some(storage) = app.selected_storage() else {
         return;
     };
 
@@ -61,7 +61,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         draw_floppy(
             f.buffer_mut(),
             Rect::new(inner.x, inner.y, FLOPPY_WIDTH, inner.height),
-            mount,
+            storage,
             theme,
         );
     }
@@ -77,9 +77,9 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
     draw_details(
         f.buffer_mut(),
         details,
-        mount,
+        storage,
         selected,
-        disk.mounts.len(),
+        disk.storages.len(),
         &disk.health,
         theme,
     );
@@ -106,20 +106,22 @@ fn short_size(bytes: u64) -> SmallStr<8> {
 }
 
 /// Draws the fixed floppy icon: solid body, a capacity label and a three-row
-/// usage bar; `*` fills the free margin on the right and bottom.
-fn draw_floppy(buf: &mut Buffer, area: Rect, mount: &DiskMount, theme: &Theme) {
+/// usage bar; the free margin on the right and bottom is a gray surface (the
+/// `*` of the original art means available space).
+fn draw_floppy(buf: &mut Buffer, area: Rect, storage: &DiskStorage, theme: &Theme) {
     let width = area.width.min(FLOPPY_WIDTH);
     let height = area.height.min(FLOPPY_HEIGHT);
     if width < 6 || height < 3 {
         return;
     }
-    let used = if mount.total == 0 {
+    let used = if storage.total == 0 {
         0.0
     } else {
-        (mount.used as f32 / mount.total as f32).clamp(0.0, 1.0)
+        (storage.used as f32 / storage.total as f32).clamp(0.0, 1.0)
     };
     let body = Style::default().fg(theme.secondary);
-    let free = Style::default().fg(theme.dim);
+    // `*` in the art is available space: paint it as a gray surface.
+    let free = Style::default().bg(theme.surface);
     let label_style = Style::default().fg(theme.background).bg(theme.secondary);
     let bar_style = Style::default().fg(theme.accent);
 
@@ -132,11 +134,11 @@ fn draw_floppy(buf: &mut Buffer, area: Rect, mount: &DiskMount, theme: &Theme) {
                     if x < 10 {
                         ("█", body)
                     } else {
-                        ("*", free)
+                        (" ", free)
                     }
                 }
                 (0 | 1, _) => ("█", body),
-                (16 | 17, 1..=6) => ("*", free),
+                (16 | 17, 1..=6) => (" ", free),
                 _ => (" ", Style::default()),
             };
             let cell = &mut buf[(area.x + x, area.y + y)];
@@ -147,7 +149,7 @@ fn draw_floppy(buf: &mut Buffer, area: Rect, mount: &DiskMount, theme: &Theme) {
 
     // Capacity label on the third row: a solid tag around the short size.
     if height >= 3 && inner_w >= 9 {
-        let capacity = short_size(mount.total);
+        let capacity = short_size(storage.total);
         let text = capacity.as_str();
         let tag_w = text.chars().count() + 2;
         let start = 4usize.min(inner_w.saturating_sub(tag_w + 1));
@@ -181,7 +183,7 @@ fn draw_floppy(buf: &mut Buffer, area: Rect, mount: &DiskMount, theme: &Theme) {
 fn draw_details(
     buf: &mut Buffer,
     area: Rect,
-    mount: &DiskMount,
+    storage: &DiskStorage,
     selected: usize,
     count: usize,
     health: &[crate::metrics::DiskHealth],
@@ -190,21 +192,22 @@ fn draw_details(
     if area.width == 0 || area.height == 0 {
         return;
     }
-    let used = if mount.total == 0 {
+    let used = if storage.total == 0 {
         0.0
     } else {
-        mount.used as f32 / mount.total as f32
+        storage.used as f32 / storage.total as f32
     };
     let percent = (used * 100.0).round() as u32;
     let rows: [(Style, SmallStr<64>); 4] = [
         (Style::default().fg(theme.accent), {
             let mut text = SmallStr::new();
-            let _ = write!(text, "{}", mount.mount);
+            let _ = write!(text, "{}", storage.name);
             text
         }),
         (Style::default().fg(theme.muted), {
             let mut text = SmallStr::new();
-            let _ = write!(text, "{} · {}", mount.device, mount.fs);
+            let plural = if storage.mounts == 1 { "" } else { "s" };
+            let _ = write!(text, "{} mounted filesystem{plural}", storage.mounts);
             text
         }),
         (Style::default().fg(theme.text), {
@@ -212,8 +215,8 @@ fn draw_details(
             let _ = write!(
                 text,
                 "{} / {}",
-                human_bytes_compact(mount.used),
-                human_bytes_compact(mount.total)
+                human_bytes_compact(storage.used),
+                human_bytes_compact(storage.total)
             );
             text
         }),
@@ -222,14 +225,14 @@ fn draw_details(
             let _ = write!(
                 text,
                 "{} free · {percent}% used",
-                human_bytes_compact(mount.avail)
+                human_bytes_compact(storage.avail)
             );
             text
         }),
     ];
     let hint = {
         let mut text = SmallStr::<64>::new();
-        let _ = write!(text, "mount {}/{} · ↑↓ change", selected + 1, count);
+        let _ = write!(text, "disk {}/{} · ↑↓ change", selected + 1, count);
         text
     };
     let mut y = area.y;
@@ -265,7 +268,7 @@ fn draw_details(
         y += 1;
     }
     if y < area.bottom()
-        && let Some(health) = health.first()
+        && let Some(health) = health.iter().find(|h| h.device == storage.name)
     {
         let mut text = SmallStr::<64>::new();
         let state = match health.passed {
@@ -303,7 +306,7 @@ fn draw_message(buf: &mut Buffer, area: Rect, text: &str, style: Style) {
 mod tests {
     use super::*;
     use crate::config::Config;
-    use crate::metrics::{DiskMount, DiskSnapshot, Metrics, SystemSnapshot};
+    use crate::metrics::{DiskSnapshot, DiskStorage, Metrics, SystemSnapshot};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -315,22 +318,21 @@ mod tests {
         }
     }
 
-    fn mount(mount: &str, total: u64, used: u64) -> DiskMount {
-        DiskMount {
-            device: "/dev/sda3".into(),
-            mount: mount.into(),
-            fs: "ext4".into(),
+    fn storage(name: &str, total: u64, used: u64) -> DiskStorage {
+        DiskStorage {
+            name: name.into(),
             total,
             used,
             avail: total.saturating_sub(used),
+            mounts: 1,
         }
     }
 
-    fn app(mounts: Vec<DiskMount>) -> App {
+    fn app(storages: Vec<DiskStorage>) -> App {
         App::new(
             Box::new(Fixed(SystemSnapshot {
                 disk: DiskSnapshot {
-                    mounts,
+                    storages,
                     ..DiskSnapshot::default()
                 },
                 ..SystemSnapshot::default()
@@ -363,24 +365,34 @@ mod tests {
     }
 
     #[test]
-    fn selected_mount_is_drawn_with_the_floppy_and_details() {
-        let app = app(vec![mount("/", 1000, 800), mount("/home", 500, 100)]);
+    fn selected_storage_is_drawn_with_the_floppy_and_details() {
+        let app = app(vec![storage("sda", 1000, 800), storage("sdb", 500, 100)]);
         let text = render_to_string(&app, 60, 14);
         assert!(text.contains("DISKS"));
-        assert!(text.contains('/'));
-        assert!(text.contains("ext4"));
-        assert!(text.contains("80% used"), "details missing:\n{text}");
+        assert!(text.contains("sda"), "storage name missing:\n{text}");
         assert!(
-            text.contains("mount 1/2"),
-            "selection hint missing:\n{text}"
+            text.contains("mounted filesystem"),
+            "mount count missing:\n{text}"
         );
-        assert!(text.contains('*'), "free margin missing:\n{text}");
+        assert!(text.contains("80% used"), "details missing:\n{text}");
+        assert!(text.contains("disk 1/2"), "selection hint missing:\n{text}");
+        assert!(!text.contains('*'), "free margin is not a star:\n{text}");
         assert!(text.contains('▀'), "usage bar missing:\n{text}");
+
+        // The margin is a gray surface, not a glyph.
+        let mut terminal = Terminal::new(TestBackend::new(60, 14)).unwrap();
+        terminal
+            .draw(|frame| render(frame, &app, frame.area(), &crate::theme::THEMES[0]))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        // Panel border at x 0; the floppy starts at x 1 and its margin at 17.
+        assert_eq!(buf[(17, 2)].symbol(), " ");
+        assert_eq!(buf[(17, 2)].bg, crate::theme::THEMES[0].surface);
     }
 
     #[test]
-    fn arrow_keys_change_the_selected_mount() {
-        let mut app = app(vec![mount("/", 1000, 800), mount("/home", 500, 100)]);
+    fn arrow_keys_change_the_selected_storage() {
+        let mut app = app(vec![storage("sda", 1000, 800), storage("sdb", 500, 100)]);
         app.resize(Rect::new(0, 0, 60, 14));
         // Leave only the disk panel on screen so it owns the arrow keys.
         app.handle_key(ratatui::crossterm::event::KeyCode::Char('5'));
@@ -392,8 +404,12 @@ mod tests {
         app.handle_key(ratatui::crossterm::event::KeyCode::Down);
         assert_eq!(app.disk_selected(), 1);
         let text = render_to_string(&app, 60, 14);
-        assert!(text.contains("20% used"), "second mount not shown:\n{text}");
-        assert!(text.contains("mount 2/2"));
+        assert!(text.contains("sdb"), "second storage not shown:\n{text}");
+        assert!(
+            text.contains("20% used"),
+            "second storage not shown:\n{text}"
+        );
+        assert!(text.contains("disk 2/2"));
         app.handle_key(ratatui::crossterm::event::KeyCode::Up);
         assert_eq!(app.disk_selected(), 0);
     }
@@ -406,7 +422,7 @@ mod tests {
 
     #[test]
     fn narrow_panels_drop_the_floppy_but_keep_details() {
-        let app = app(vec![mount("/", 1000, 500)]);
+        let app = app(vec![storage("sda", 1000, 500)]);
         let text = render_to_string(&app, 30, 10);
         assert!(!text.contains('*'));
         assert!(text.contains("50% used"), "details missing:\n{text}");

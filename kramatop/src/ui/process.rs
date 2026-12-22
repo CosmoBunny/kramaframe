@@ -93,12 +93,6 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
     // field is closed, so the table can be navigated among the results.
     let footer = (!app.search_open() && !app.search_query().is_empty())
         .then(|| format!("filter: {}", app.search_query()));
-    let action = app.action_label(Panel::Process);
-    let mut actions = [""; 1];
-    let count = usize::from(action.is_some());
-    if let Some(label) = action {
-        actions[0] = label;
-    }
     let inner = frame::render_full(
         f.buffer_mut(),
         area,
@@ -106,7 +100,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         app.focused_panel() == Panel::Process,
         app.focus_progress(Panel::Process),
         footer.as_deref(),
-        &actions[..count],
+        &[],
         theme,
     );
     if inner.width == 0 || inner.height == 0 {
@@ -509,14 +503,16 @@ mod tests {
         assert!(!text.contains("beta"), "the filter is still applied");
         assert!(text.contains("filter: alp"), "the filter is shown:\n{text}");
 
-        // Alt+F also closes while keeping the query.
+        // `f` reopens with the query intact; Enter commits it again.
         app.handle_key_event(ratatui::crossterm::event::KeyEvent::new(
             ratatui::crossterm::event::KeyCode::Char('f'),
-            ratatui::crossterm::event::KeyModifiers::ALT,
+            ratatui::crossterm::event::KeyModifiers::NONE,
         ));
+        assert!(app.search_open());
+        assert_eq!(app.search_query(), "alp");
         app.handle_key_event(ratatui::crossterm::event::KeyEvent::new(
-            ratatui::crossterm::event::KeyCode::Char('f'),
-            ratatui::crossterm::event::KeyModifiers::ALT,
+            ratatui::crossterm::event::KeyCode::Enter,
+            ratatui::crossterm::event::KeyModifiers::NONE,
         ));
         assert!(!app.search_open());
         assert_eq!(app.search_query(), "alp");

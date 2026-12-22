@@ -67,7 +67,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         &app.snapshot().net,
         app.focused_panel() == Panel::Net,
         app.focus_progress(Panel::Net),
-        app.action_label(Panel::Net),
+        app.action_labels(Panel::Net),
         theme,
     );
 }
@@ -78,7 +78,7 @@ fn draw(
     net: &NetworkSnapshot,
     focused: bool,
     focus: f32,
-    action: Option<&str>,
+    actions: &[&str],
     theme: &Theme,
 ) {
     // Never hand the frame an out-of-bounds area.
@@ -87,7 +87,7 @@ fn draw(
         return;
     }
 
-    let inner = frame::render(buf, area, "NET", focused, focus, action, theme);
+    let inner = frame::render(buf, area, "NET", focused, focus, actions, theme);
     if inner.width == 0 || inner.height == 0 {
         return;
     }

@@ -23,9 +23,6 @@ use crate::ui::memory::human_bytes;
 /// Most per-core lines drawn in the CPU graph.
 const MAX_CORES: usize = 8;
 
-/// Smallest plot width left beside the CPU thread box.
-const MIN_GRAPH_WIDTH: u16 = 8;
-
 /// Bytes in one gibibyte, for cached-memory axis labels.
 const GIB: f32 = 1024.0 * 1024.0 * 1024.0;
 
@@ -114,7 +111,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme, kind: GraphKi
             kind.title(),
             focused,
             focus,
-            app.action_label(panel),
+            app.action_labels(panel),
             theme,
         )
     };
@@ -148,21 +145,6 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme, kind: GraphKi
         );
         history.store_plot(key, scratch.clone());
         blit(buf, &scratch, inner);
-    }
-
-    // The CPU thread box shares the panel's right border, so its corner
-    // rows end in tees on that border instead of a second vertical line.
-    if kind == GraphKind::Cpu
-        && let Some(box_rect) = thread_layout(inner, history.cores.len()).area
-    {
-        let color = if focused || focus > 0.01 {
-            theme.accent
-        } else {
-            theme.dim
-        };
-        let style = Style::default().fg(color);
-        put_glyph(buf, inner.right(), box_rect.y, '┤', style);
-        put_glyph(buf, inner.right(), box_rect.bottom() - 1, '┤', style);
     }
 }
 
@@ -252,29 +234,21 @@ fn render_content(
             let use_freq = freq_view && freq_range.max > 0.0;
             let show_temp = temp_range.max > 0.0 && inner.height >= 5;
 
-            // A per-thread box on the right; the graph keeps the rest.
-            let threads = thread_layout(inner, history.cores.len());
-            let plot = if threads.area.is_some() {
-                // With the box the axis maximum lives in its top border,
-                // leaving the full width for the waveform.
-                threads.graph
+            let left_top = if use_freq {
+                let mut label = Label::new();
+                let _ = write!(label, "{:.0}MHz", freq_range.max);
+                label
             } else {
-                let left_top = if use_freq {
-                    let mut label = Label::new();
-                    let _ = write!(label, "{:.0}MHz", freq_range.max);
-                    label
-                } else {
-                    percent_label(cpu_range.max)
-                };
-                draw_axes(
-                    buf,
-                    threads.graph,
-                    [left_top.as_str(), "0%", "", ""],
-                    theme.accent,
-                    theme.secondary,
-                    theme.dim,
-                )
+                percent_label(cpu_range.max)
             };
+            let plot = draw_axes(
+                buf,
+                inner,
+                [left_top.as_str(), "0%", "", ""],
+                theme.accent,
+                theme.secondary,
+                theme.dim,
+            );
 
             let (top, bottom) = if show_temp {
                 halves(plot)
@@ -334,28 +308,21 @@ fn render_content(
                 );
             }
 
-            if let Some(area) = threads.area {
-                draw_threads(
-                    buf, area, &threads, history, snapshot, cpu_range, temp_range, freq_range,
-                    freq_view, theme,
-                );
+            let mut value = Label::new();
+            if use_freq {
+                let _ = write!(value, "{:.0}MHz", last(&history.cpu_freq));
             } else {
-                let mut value = Label::new();
-                if use_freq {
-                    let _ = write!(value, "{:.0}MHz", last(&history.cpu_freq));
-                } else {
-                    let _ = write!(
-                        value,
-                        "{:.0}%|{:.0}%",
-                        cpu_range.max,
-                        last(&history.cpu) * 100.0
-                    );
-                }
-                if let Some(temp) = snapshot.cpu.temp_c {
-                    let _ = write!(value, " {temp:.0}°C");
-                }
-                draw_current(buf, inner, value.as_str(), theme);
+                let _ = write!(
+                    value,
+                    "{:.0}%|{:.0}%",
+                    cpu_range.max,
+                    last(&history.cpu) * 100.0
+                );
             }
+            if let Some(temp) = snapshot.cpu.temp_c {
+                let _ = write!(value, " {temp:.0}°C");
+            }
+            draw_current(buf, inner, value.as_str(), theme);
         }
         GraphKind::Ram => {
             // Upper half: used RAM. Lower half: page cache.
@@ -584,259 +551,6 @@ fn render_content(
     }
 }
 
-/// Gradient levels for the compact thread bars.
-const LEVELS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-
-fn level_glyph(value: f32) -> char {
-    let level = (value.clamp(0.0, 1.0) * 7.0).round() as usize;
-    LEVELS[level.min(LEVELS.len() - 1)]
-}
-
-/// Decimal digits of `value` (at least one).
-fn digits(value: usize) -> usize {
-    let mut value = value;
-    let mut digits = 1;
-    while value >= 10 {
-        value /= 10;
-        digits += 1;
-    }
-    digits
-}
-
-/// Sparkline width inside one thread row.
-const THREAD_SPARK_WIDTH: usize = 8;
-
-/// Geometry of the compact CPU thread box.
-struct ThreadBox {
-    /// Area left for the graph.
-    graph: Rect,
-    /// The box itself, when there is room for it. Its right border is the
-    /// panel's right border, drawn as tees by the caller.
-    area: Option<Rect>,
-    index_width: usize,
-    spark_width: usize,
-    /// Fixed width of one thread column: index, sparkline, separator, temp,
-    /// usage and trailing padding. Repeated per grid column.
-    column_width: usize,
-    /// Grid columns and rows per column actually used.
-    columns: usize,
-    rows: usize,
-}
-
-/// Reserves the right-hand side of `inner` for the per-thread box.
-///
-/// A single column of one row per thread is used when it fits the available
-/// height. When the height would hide threads the box compacts sideways into
-/// columns instead: four threads become 2x2 (or 4x1 at one row of height),
-/// six become 3x2. The box reserves the minimum width those columns need so
-/// the graph keeps at least [`MIN_GRAPH_WIDTH`] cells; otherwise it is skipped
-/// and the caller falls back to a compact corner value.
-fn thread_layout(inner: Rect, count: usize) -> ThreadBox {
-    let index_width = digits(count.saturating_sub(1));
-    let spark_width = THREAD_SPARK_WIDTH;
-    let column_width = index_width + spark_width + 10;
-    let available_rows = inner.height.saturating_sub(2) as usize;
-    let none = || ThreadBox {
-        graph: inner,
-        area: None,
-        index_width,
-        spark_width,
-        column_width,
-        columns: 0,
-        rows: 0,
-    };
-    if count == 0 || available_rows == 0 || inner.height < 3 {
-        return none();
-    }
-
-    let (columns, rows) = if count <= available_rows {
-        (1, count)
-    } else {
-        // Compact sideways using at most two body rows so the box stays a
-        // shallow strip; with only one row of height it becomes a single row.
-        let target_rows = available_rows.min(2);
-        let columns = count.div_ceil(target_rows);
-        let rows = count.div_ceil(columns);
-        (columns, rows)
-    };
-    let box_width_usize = columns.saturating_mul(column_width).saturating_add(1);
-    let Ok(box_width) = u16::try_from(box_width_usize) else {
-        return none();
-    };
-    if inner.width < box_width.saturating_add(MIN_GRAPH_WIDTH) {
-        return none();
-    }
-    let graph_width = inner.width - box_width;
-    let box_height = rows as u16 + 2;
-    let area = Rect {
-        x: inner.x + graph_width,
-        // Center the short box vertically instead of pinning it to the top,
-        // which left all the spare height below it.
-        y: inner.y + inner.height.saturating_sub(box_height) / 2,
-        width: box_width,
-        height: box_height,
-    };
-    let graph = Rect {
-        width: graph_width,
-        ..inner
-    };
-    ThreadBox {
-        graph,
-        area: Some(area),
-        index_width,
-        spark_width,
-        column_width,
-        columns,
-        rows,
-    }
-}
-
-/// Draws the thread box: axis max and current usage on the top border,
-/// temperature (or clock) range on the bottom border, then one row per
-/// thread with the index, a usage sparkline and the temperature and usage.
-#[allow(clippy::too_many_arguments)]
-fn draw_threads(
-    buf: &mut Buffer,
-    area: Rect,
-    layout: &ThreadBox,
-    history: &History,
-    snapshot: &crate::metrics::SystemSnapshot,
-    cpu_range: crate::history::Range,
-    temp_range: crate::history::Range,
-    freq_range: crate::history::Range,
-    freq_view: bool,
-    theme: &Theme,
-) {
-    if area.width < 4 || area.height < 3 {
-        return;
-    }
-    let border = Style::default().fg(theme.dim);
-    let right = area.right();
-    let bottom = area.bottom();
-    for x in area.x..right {
-        put_glyph(buf, x, area.y, '─', border);
-        put_glyph(buf, x, bottom - 1, '─', border);
-    }
-    for y in area.y..bottom {
-        put_glyph(buf, area.x, y, '│', border);
-    }
-    put_glyph(buf, area.x, area.y, '┌', border);
-    put_glyph(buf, area.x, bottom - 1, '└', border);
-
-    let mut top_label = Label::new();
-    if freq_view && freq_range.max > 0.0 {
-        let _ = write!(
-            top_label,
-            "{:.0}|{:.0}MHz",
-            freq_range.max,
-            last(&history.cpu_freq)
-        );
-    } else {
-        let _ = write!(
-            top_label,
-            "{:.0}%|{:.0}%",
-            cpu_range.max,
-            last(&history.cpu) * 100.0
-        );
-    }
-    draw_box_label(buf, area, 0, top_label.as_str(), theme.accent);
-
-    let mut range_label = Label::new();
-    if snapshot.cpu.temp_c.is_some() && temp_range.max > 0.0 {
-        let _ = write!(
-            range_label,
-            " {:.0} -{:.0}℃ ",
-            temp_range.min, temp_range.max
-        );
-    }
-    draw_box_label(
-        buf,
-        area,
-        area.height - 1,
-        range_label.as_str(),
-        theme.muted,
-    );
-
-    let gray = theme.surface;
-    let gray_space = Style::default().bg(gray);
-    let usage_style = Style::default().fg(theme.accent).bg(gray);
-    let sep_style = Style::default().fg(theme.muted).bg(gray);
-    let temp_style = Style::default()
-        .fg(heat_color(snapshot.cpu.temp_c.unwrap_or(0.0)))
-        .bg(gray);
-    let index_style = Style::default()
-        .fg(Color::Rgb(20, 20, 20))
-        .bg(Color::Rgb(230, 230, 230));
-
-    if layout.rows == 0 || layout.columns == 0 {
-        return;
-    }
-    let column_width = layout.column_width as u16;
-    let content_start = area.x + 1;
-    for (index, series) in history.cores.iter().enumerate() {
-        // Column-major fill: 0 and 1 stack in the first column, 2 and 3 in
-        // the next, and so on.
-        let column = index / layout.rows;
-        if column >= layout.columns {
-            break;
-        }
-        let row = index % layout.rows;
-        let x = content_start + column as u16 * column_width;
-        let y = area.y + 1 + row as u16;
-        let gray_start = x + layout.index_width as u16;
-        let gray_end = x + column_width;
-
-        let mut label = Label::new();
-        let _ = write!(label, "{index:>width$}", width = layout.index_width);
-        buf.set_string(x, y, label.as_str(), index_style);
-
-        // One continuous gray band behind the sparkline, separator, labels
-        // and trailing padding so no unpainted gap separates them.
-        for gx in gray_start..gray_end {
-            put_glyph(buf, gx, y, ' ', gray_space);
-        }
-
-        let mut spark = vec![0.0; layout.spark_width];
-        series.strip(layout.spark_width, &mut spark);
-        for (slot, value) in spark.iter().enumerate() {
-            put_glyph(
-                buf,
-                gray_start + slot as u16,
-                y,
-                level_glyph(*value),
-                usage_style,
-            );
-        }
-
-        let sep_x = gray_start + layout.spark_width as u16;
-        put_glyph(buf, sep_x, y, '│', sep_style);
-
-        let temp_x = sep_x + 1;
-        if let Some(temp) = snapshot.cpu.temp_c {
-            let mut label = Label::new();
-            let _ = write!(label, "{temp:.0}℃");
-            buf.set_string(temp_x, y, label.as_str(), temp_style);
-        }
-
-        let usage_x = temp_x + 4;
-        let mut label = Label::new();
-        let _ = write!(label, "{:>3.0}%", last(series) * 100.0);
-        buf.set_string(usage_x, y, label.as_str(), usage_style);
-    }
-}
-
-/// Writes `─[text]` over a box border row, leaving the left corner intact.
-fn draw_box_label(buf: &mut Buffer, area: Rect, row: u16, text: &str, color: Color) {
-    if area.width < 6 || row >= area.height {
-        return;
-    }
-    let width = area.width.saturating_sub(1);
-    let mut label = Label::new();
-    let _ = write!(label, "─[{text}]");
-    let label = clip(label.as_str(), width);
-    buf.set_string(area.x + 1, area.y + row, label, Style::default().fg(color));
-}
-
 /// Drive health summary for the disk graph footer, e.g. `sda health ok · 0 err`.
 fn disk_footer(snapshot: &crate::metrics::SystemSnapshot) -> Option<String> {
     let health = snapshot.disk.health.first()?;
@@ -917,14 +631,6 @@ fn heat_color(temp: f32) -> Color {
         }
     }
     STOPS[STOPS.len() - 1].1
-}
-
-fn put_glyph(buf: &mut Buffer, x: u16, y: u16, glyph: char, style: Style) {
-    if x < buf.area.right() && y < buf.area.bottom() {
-        let cell = &mut buf[(x, y)];
-        cell.set_char(glyph);
-        cell.set_style(style);
-    }
 }
 
 /// Splits an area into an upper and a lower half sharing the midline.
@@ -1330,13 +1036,13 @@ mod tests {
         };
         let text = render_to_string(&app(snapshot), 60, 14, GraphKind::Cpu);
         assert!(text.contains("CPU GRAPH"));
-        // Axis max and current usage share the box's top border, the full
-        // range sits on its bottom border, and per-thread values inside.
-        assert!(text.contains("%|50%]"), "axis max/current missing:\n{text}");
-        assert!(text.contains("℃ ]"), "temperature range missing:\n{text}");
-        assert!(text.contains("65℃"), "thread temperature missing:\n{text}");
-        assert!(text.contains("20%"), "thread usage missing:\n{text}");
-        assert!(text.contains("80%"), "thread usage missing:\n{text}");
+        // The usage axis is on the left and the current value in the corner.
+        assert!(text.contains("60%"), "axis max missing:\n{text}");
+        assert!(text.contains("50%"), "current usage missing:\n{text}");
+        assert!(
+            text.contains("65°C"),
+            "current temperature missing:\n{text}"
+        );
         // The footer buttons are part of the panel chrome.
         assert!(text.contains("[freq]"), "freq button missing:\n{text}");
         assert!(text.contains("[detail]"), "detail button missing:\n{text}");
@@ -1365,17 +1071,10 @@ mod tests {
         app.handle_key(ratatui::crossterm::event::KeyCode::Char('f'));
         assert!(app.cpu_freq_view());
         let text = render_to_string(&app, 100, 14, GraphKind::Cpu);
+        assert!(text.contains("MHz"), "frequency axis missing:\n{text}");
         assert!(
-            text.contains("MHz]"),
-            "frequency top border missing:\n{text}"
-        );
-        assert!(
-            text.contains("℃ ]"),
-            "temperature bottom range missing:\n{text}"
-        );
-        assert!(
-            text.contains("65℃"),
-            "per-thread temperatures should remain:\n{text}"
+            text.contains("65°C"),
+            "temperature should remain in the corner:\n{text}"
         );
     }
 
@@ -1407,108 +1106,6 @@ mod tests {
         let eighths = cell_columns(&series, area, GraphStyle::Eighths);
         assert_eq!(eighths.len(), 6, "one column per cell");
         assert_eq!(&eighths[4..], &[0.25, 0.75]);
-    }
-
-    #[test]
-    fn thread_box_takes_the_right_side_of_the_plot() {
-        let inner = Rect::new(2, 1, 60, 20);
-        let layout = thread_layout(inner, 4);
-        let area = layout.area.expect("box should fit");
-        assert_eq!(layout.index_width, 1);
-        assert_eq!(area.right(), inner.right());
-        assert_eq!(area.y, 1 + (20 - 6) / 2, "vertically centered");
-        assert_eq!(area.height, 6, "two borders plus one row per thread");
-        assert_eq!(layout.graph.right(), area.x);
-        assert_eq!(layout.graph.height, inner.height);
-        assert!(layout.graph.width >= MIN_GRAPH_WIDTH);
-    }
-
-    #[test]
-    fn thread_box_widens_for_two_and_three_digit_indices() {
-        let inner = Rect::new(0, 0, 90, 40);
-        assert_eq!(thread_layout(inner, 4).index_width, 1);
-        assert_eq!(thread_layout(inner, 12).index_width, 2);
-        assert_eq!(thread_layout(inner, 101).index_width, 3);
-        assert_eq!(thread_layout(inner, 100).index_width, 2);
-
-        // Tiny plots keep the whole area for the graph.
-        assert!(thread_layout(Rect::new(0, 0, 20, 6), 4).area.is_none());
-        assert!(thread_layout(Rect::new(0, 0, 60, 3), 4).area.is_none());
-    }
-
-    #[test]
-    fn thread_box_compacts_into_columns_when_height_is_short() {
-        // Four threads with two body rows become 2x2, using two columns.
-        let layout = thread_layout(Rect::new(0, 0, 80, 4), 4);
-        let area = layout.area.expect("compact 2x2 box should fit");
-        assert_eq!((layout.columns, layout.rows), (2, 2));
-        assert_eq!(area.height, 4);
-        assert_eq!(area.width, 2 * layout.column_width as u16 + 1);
-
-        // One body row of height turns four threads into 4x1, not 1x4.
-        let layout = thread_layout(Rect::new(0, 0, 90, 3), 4);
-        let area = layout.area.expect("compact 4x1 box should fit");
-        assert_eq!((layout.columns, layout.rows), (4, 1));
-        assert_eq!(area.height, 3);
-
-        // Six threads stay 3x2 even when three body rows are available.
-        let layout = thread_layout(Rect::new(0, 0, 80, 5), 6);
-        let area = layout.area.expect("compact 3x2 box should fit");
-        assert_eq!((layout.columns, layout.rows), (3, 2));
-        assert_eq!(area.height, 4);
-        assert_eq!(area.width, 3 * layout.column_width as u16 + 1);
-    }
-
-    #[test]
-    fn compact_thread_box_requires_width_for_every_column() {
-        // Six threads need three columns; the graph must keep its minimum.
-        let needed = thread_layout(Rect::new(0, 0, 100, 5), 6);
-        let box_width = needed.area.expect("wide box").width;
-        let full = box_width + MIN_GRAPH_WIDTH;
-        assert!(thread_layout(Rect::new(0, 0, full, 5), 6).area.is_some());
-        assert!(
-            thread_layout(Rect::new(0, 0, full - 1, 5), 6)
-                .area
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn compact_thread_box_fills_columns_top_to_bottom() {
-        let snapshot = SystemSnapshot {
-            cpu: CpuSnapshot {
-                total: 0.5,
-                cores: vec![0.25; 4],
-                frequency_mhz: 0,
-                model: String::new(),
-                temp_c: Some(65.0),
-            },
-            ..SystemSnapshot::default()
-        };
-        let text = render_to_string(&app(snapshot), 100, 6, GraphKind::Cpu);
-        let cells: Vec<char> = text.chars().collect();
-        let row = |y: usize| -> String { cells[y * 100..(y + 1) * 100].iter().collect() };
-        // Rows 0/5 are the panel border, 1/4 the box border, 2/3 the threads.
-        assert_eq!(row(2).chars().nth(61), Some('0'));
-        assert_eq!(row(2).chars().nth(80), Some('2'));
-        assert_eq!(row(3).chars().nth(61), Some('1'));
-        assert_eq!(row(3).chars().nth(80), Some('3'));
-        assert_eq!(row(2).matches("65℃").count(), 2, "two columns:\n{}", row(2));
-        assert_eq!(row(3).matches("65℃").count(), 2, "two columns:\n{}", row(3));
-    }
-
-    #[test]
-    fn thread_bar_levels_use_the_gradient() {
-        assert_eq!(digits(0), 1);
-        assert_eq!(digits(9), 1);
-        assert_eq!(digits(10), 2);
-        assert_eq!(digits(999), 3);
-        assert_eq!(level_glyph(0.0), '▁');
-        assert_eq!(level_glyph(1.0), '█');
-        assert_eq!(level_glyph(0.5), '▅');
-        // Out-of-range values clamp instead of panicking.
-        assert_eq!(level_glyph(4.0), '█');
-        assert_eq!(level_glyph(-1.0), '▁');
     }
 
     #[test]
@@ -1579,13 +1176,12 @@ mod tests {
                 ..GpuSnapshot::default()
             },
             disk: crate::metrics::DiskSnapshot {
-                mounts: vec![crate::metrics::DiskMount {
-                    device: "/dev/sda3".into(),
-                    mount: "/".into(),
-                    fs: "ext4".into(),
+                storages: vec![crate::metrics::DiskStorage {
+                    name: "sda".into(),
                     total: 8 * gib,
                     used: 4 * gib,
                     avail: 4 * gib,
+                    mounts: 1,
                 }],
                 ..crate::metrics::DiskSnapshot::default()
             },
@@ -1595,7 +1191,7 @@ mod tests {
 
         let cpu = render_to_string(&app, 40, 14, GraphKind::Cpu);
         assert!(cpu.contains('%'), "cpu axis missing:\n{cpu}");
-        assert!(cpu.contains('℃'), "temp axis missing:\n{cpu}");
+        assert!(cpu.contains("°C"), "cpu temp value missing:\n{cpu}");
 
         let ram = render_to_string(&app, 40, 14, GraphKind::Ram);
         assert!(ram.contains('%'), "ram axis missing:\n{ram}");

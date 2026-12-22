@@ -109,7 +109,10 @@ mod tests {
             .collect();
         assert!(text.contains("█ PROCESSES"), "missing panel chrome");
         assert!(text.contains("[X]"));
-        assert!(text.contains("[menu]"));
+        assert!(
+            !text.contains("[menu]"),
+            "process footer has no menu button"
+        );
         assert!(!text.contains("q quit"), "footer should be gone");
         // The bottom row is panel border, not a helper bar.
         let last: String = terminal

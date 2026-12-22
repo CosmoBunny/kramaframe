@@ -73,15 +73,17 @@ pub struct ProcessInfo {
     pub activity: [u8; 5],
 }
 
-/// One mounted filesystem with sized usage.
+/// One storage device with the usage of its mounted filesystems.
 #[derive(Clone, Debug, Default)]
-pub struct DiskMount {
-    pub device: String,
-    pub mount: String,
-    pub fs: String,
+pub struct DiskStorage {
+    /// Whole-disk name, e.g. `sda` or `nvme0n1`.
+    pub name: String,
+    /// Whole-disk capacity, or the mounted partition total when unknown.
     pub total: u64,
     pub used: u64,
     pub avail: u64,
+    /// Number of mounted filesystems living on this device.
+    pub mounts: usize,
 }
 
 /// Drive health attributes; every field is optional per drive.
@@ -99,7 +101,7 @@ pub struct DiskHealth {
 /// Disk mounts, I/O throughput and drive health.
 #[derive(Clone, Debug, Default)]
 pub struct DiskSnapshot {
-    pub mounts: Vec<DiskMount>,
+    pub storages: Vec<DiskStorage>,
     /// Aggregate read bytes per second over whole disks.
     pub read_rate: f32,
     /// Aggregate write bytes per second over whole disks.

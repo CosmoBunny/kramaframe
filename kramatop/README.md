@@ -36,7 +36,7 @@ cargo build --release -p kramatop
 
 | Key | Action |
 | --- | --- |
-| `m` | Open/close the menu; when help is open it closes that instead, like `Esc`. |
+| `m` / `Esc` | Open/close the menu; with help or the menu open they close it instead. |
 | `1` | Toggle the CPU panel. |
 | `2` | Toggle the process table. |
 | `3` | Toggle the RAM panel. |
@@ -54,10 +54,10 @@ cargo build --release -p kramatop
 | `Shift`+arrows | Move the named border one cell; if it is pinned, the opposite shared border moves instead. |
 | `Shift+Alt`+arrows | Swap the focused panel with its neighbour in that direction. |
 | `x` | Close the focused panel. |
-| `Enter` | Run the focused panel's action (detail/graph toggle, or menu for processes). |
+| `Enter` | Run the focused panel's primary action (detail/graph toggle). It does not open the menu for processes. |
 | `r` | Reset the layout to the balanced default tiling. |
 | Mouse | Click to focus, click `[X]` to close, click `[action]` to toggle, drag borders/corners to resize, drag the body onto another panel to swap. |
-| `Alt+F` | Open the process search (name or PID); press it again to close it while keeping the filter, so the results can be selected. `←`/`→` (or `Home`/`End`) move the caret, `Backspace`/`Delete` edit at it, `Enter` commits, `Esc` clears. |
+| `f` | Open the process search (name or PID). `←`/`→` (or `Home`/`End`) move the caret, `Backspace`/`Delete` edit at it, `Enter` commits the filter so results can be selected, `Esc` clears it. |
 | `P` / `N` / `C` / `M` / `S` | Sort the process table by PID, name, CPU, memory or state; press the same letter again to flip the direction. |
 | `↑`/`↓`, `j`/`k` | Move the process cursor or the disk mount selection (when that panel has focus). |
 | `Space` | Mark or unmark the process under the cursor. |
@@ -94,43 +94,30 @@ The process `STATE` column is a five-step sparkline of recent activity: the
 state letter sets a baseline and relative CPU raises it, so a process climbs
 `▁▂▃▅▇` as it gets busier. The active sort column is highlighted in the header
 with a `▲`/`▼` arrow. The cursor row is inverted and marked rows keep a tinted
-accent background across re-sorts and filters. `Alt+F` opens a one-line search
+accent background across re-sorts and filters. `f` opens a one-line search
 field on the panel's bottom row: a fast 0.18 s right-to-left wipe with a
 fractional block edge reveals a gray surface, then the query fades in behind
 a thin line cursor (`│`) with no underline. The caret moves freely through the
 query (`←`/`→`, `Home`/`End`) and edits happen at its position; long queries
 scroll inside the field. The filter matches a name substring or a PID.
-`Alt+F` (or `Enter`) closes the field and keeps the filter, shown as
-`[filter: …]` on the panel border, so `↑`/`↓` can select among the results;
-`Esc` cancels and clears it. When the table has more rows than
+`Enter` closes the field and keeps the filter, shown as `[filter: …]` on the
+panel border, so `↑`/`↓` can select among the results; `Esc` cancels and
+clears it. When the table has more rows than
 fit, the panel's right border becomes a scrollbar (`║` track, `█` thumb) with
 no extra column; `↑`/`↓`, `j`/`k` and the mouse wheel scroll the window. `Shift+M` closes
 overlays, and the palette gained `text` and `surface` roles for primary text
 and raised neutral backgrounds.
 
-The CPU graph also carries a small thread box on its right, vertically
-centered in the panel, with one line per core: the thread index on a light background, a gray-backed cyan usage
-sparkline, then the gray-backed temperature (heat-coloured) and usage. Index
-columns widen evenly for two- and three-digit thread numbers. When the panel
-is too short for one row per thread the box compacts sideways: threads fill
-columns top to bottom (four become 2x2 with two body rows, or 4x1 with one;
-six become 3x2), and the box reserves the full width of those columns (falling
-back to the corner value if the graph would get too narrow). The axis
-maximum and current total CPU percentage (or frequency in `freq` view) sit on
-the box's top border, and the observed temperature range on its bottom border.
-The bottom border of the panel itself shows the short CPU model and clock speed
-(`[i5-4210U @ 2.70 GHz]`) on the left and `[freq]` / `[detail]` buttons on the
-right; `f` swaps the upper graph between CPU usage and clock speed while the
-lower temperature graph stays in place.
-
-The disk panel lists real mounted filesystems (pseudo filesystems and
-duplicate bind mounts are dropped). The selected mount comes first: its
-capacity sits in a fixed floppy icon whose inner bar grows with used space
-(`*` fills the free margin), and the device, filesystem, used/total, free
-space and percentage sit beside it. `↑`/`↓` (or `j`/`k`) walk the mounts. Its
-graph mirrors I/O on top (aggregate read/write from `/proc/diskstats`) and the
-selected mount's usage history below; the footer summarizes drive health
-from NVMe sysfs attributes or a cached background `smartctl -A` probe.
+The disk panel groups real mounted filesystems by whole storage device
+(`sda`, `nvme0n1`; pseudo filesystems and duplicate bind mounts are dropped),
+with the device holding `/` first. The selected device's capacity sits in a
+fixed floppy icon whose inner bar grows with used space; the margin that the
+original art drew as `*` (available space) is a gray surface instead. The
+storage name, mounted-filesystem count, used/total, free space and percentage
+sit beside it, and `↑`/`↓` (or `j`/`k`) walk the devices. Its graph mirrors I/O
+on top (aggregate read/write from `/proc/diskstats`) and the selected device's
+usage history below; the footer summarizes drive health from NVMe sysfs
+attributes or a cached background `smartctl -A` probe.
 
 Memory sizes and network rates use `K`/`M`/`G`/`T` units instead of
 `KiB`/`MiB` suffixes. Summary labels keep aligned columns (`43.4    K`) while

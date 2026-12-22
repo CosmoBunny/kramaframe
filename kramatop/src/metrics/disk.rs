@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-use super::{DiskHealth, DiskMount, DiskSnapshot};
+use super::{DiskHealth, DiskSnapshot, DiskStorage};
 
 /// Devices that never hold a real filesystem worth listing.
 const PSEUDO_FS: &[&str] = &[
@@ -93,23 +93,71 @@ pub fn usage(path: &str) -> Option<(u64, u64, u64)> {
     Some((total, used, avail))
 }
 
-/// Reads `/proc/self/mounts` and sizes each real mount with `statvfs`.
-pub fn sample_mounts() -> Vec<DiskMount> {
+/// Whole-disk that owns `device`, using sysfs so `sda3` and `nvme0n1p1`
+/// resolve to their parent disk instead of being treated as separate storage.
+pub fn parent_disk(device: &str) -> String {
+    let name = device.rsplit('/').next().unwrap_or(device);
+    let Ok(path) = std::fs::canonicalize(format!("/sys/class/block/{name}")) else {
+        return name.to_string();
+    };
+    if path.join("partition").exists()
+        && let Some(parent) = path.parent()
+        && let Some(disk) = parent.file_name()
+    {
+        return disk.to_string_lossy().into_owned();
+    }
+    name.to_string()
+}
+
+/// Size of a whole block device in bytes from `/sys/block/<disk>/size`.
+fn disk_size(disk: &str) -> Option<u64> {
+    let text = std::fs::read_to_string(format!("/sys/block/{disk}/size")).ok()?;
+    // sysfs reports 512-byte sectors regardless of the device sector size.
+    text.trim().parse::<u64>().ok()?.checked_mul(512)
+}
+
+/// Reads `/proc/self/mounts` and groups the real filesystems by whole disk.
+/// The disk holding `/` comes first, then the rest by name.
+pub fn sample_storages() -> Vec<DiskStorage> {
     let content = std::fs::read_to_string("/proc/self/mounts").unwrap_or_default();
-    parse_mounts(&content)
+    let mut grouped: HashMap<String, (u64, u64, u64, usize, bool)> = HashMap::new();
+    for (device, mount, _fs) in parse_mounts(&content) {
+        let Some((total, used, avail)) = usage(&mount) else {
+            continue;
+        };
+        if total == 0 {
+            continue;
+        }
+        let disk = parent_disk(&device);
+        let entry = grouped.entry(disk).or_default();
+        entry.0 = entry.0.saturating_add(total);
+        entry.1 = entry.1.saturating_add(used);
+        entry.2 = entry.2.saturating_add(avail);
+        entry.3 += 1;
+        entry.4 |= mount == "/";
+    }
+    let mut storages: Vec<(DiskStorage, bool)> = grouped
         .into_iter()
-        .filter_map(|(device, mount, fs)| {
-            let (total, used, avail) = usage(&mount)?;
-            (total > 0).then_some(DiskMount {
-                device,
-                mount,
-                fs,
-                total,
-                used,
-                avail,
-            })
+        .map(|(name, (mounted_total, used, avail, mounts, root))| {
+            (
+                DiskStorage {
+                    total: disk_size(&name).unwrap_or(mounted_total),
+                    used,
+                    avail,
+                    mounts,
+                    name,
+                },
+                root,
+            )
         })
-        .collect()
+        .collect();
+    // The device holding `/` comes first, then the rest by name.
+    storages.sort_by(|(a, a_root), (b, b_root)| match (a_root, b_root) {
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        _ => a.name.cmp(&b.name),
+    });
+    storages.into_iter().map(|(storage, _)| storage).collect()
 }
 
 /// Parses `/proc/diskstats` into total read and written sectors for the named
@@ -360,7 +408,7 @@ impl DiskProbe {
             .unwrap_or(0.0);
         self.last_sample = Some(now);
 
-        let mounts = sample_mounts();
+        let storages = sample_storages();
         let disks = whole_disks();
         if disks != self.disks {
             self.disks = disks;
@@ -396,7 +444,7 @@ impl DiskProbe {
         health.sort_by(|a, b| a.device.cmp(&b.device));
 
         DiskSnapshot {
-            mounts,
+            storages,
             read_rate: self.read_rate,
             write_rate: self.write_rate,
             health,

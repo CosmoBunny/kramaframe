@@ -28,24 +28,10 @@ pub fn render(
     title: &str,
     focused: bool,
     focus: f32,
-    action: Option<&str>,
+    actions: &[&str],
     theme: &Theme,
 ) -> Rect {
-    let mut actions = [""; 1];
-    let count = usize::from(action.is_some());
-    if let Some(label) = action {
-        actions[0] = label;
-    }
-    render_full(
-        buf,
-        rect,
-        title,
-        focused,
-        focus,
-        None,
-        &actions[..count],
-        theme,
-    )
+    render_full(buf, rect, title, focused, focus, None, actions, theme)
 }
 
 /// Like [`render`], with an optional bracketed footer label on the left of
@@ -301,6 +287,7 @@ pub fn action_rects(rect: Rect, actions: &[&str]) -> Vec<(usize, Rect)> {
 }
 
 /// Hit area of a single `[label]` action button, when it is drawn.
+#[cfg(test)]
 pub fn action_rect(rect: Rect, label: &str) -> Option<Rect> {
     action_rects(rect, &[label]).first().map(|(_, rect)| *rect)
 }
@@ -335,7 +322,7 @@ mod tests {
     use super::*;
     use crate::theme::THEMES;
 
-    fn paint(rect: Rect, focused: bool, focus: f32, action: Option<&str>) -> Buffer {
+    fn paint(rect: Rect, focused: bool, focus: f32, actions: &[&str]) -> Buffer {
         let mut buf = Buffer::empty(Rect::new(0, 0, 30, 8));
         // Paint junk first to prove the frame clears its footprint.
         for y in 0..buf.area.height {
@@ -343,7 +330,7 @@ mod tests {
                 buf[(x, y)].set_symbol("x");
             }
         }
-        render(&mut buf, rect, "Title", focused, focus, action, &THEMES[0]);
+        render(&mut buf, rect, "Title", focused, focus, actions, &THEMES[0]);
         buf
     }
 
@@ -353,7 +340,7 @@ mod tests {
 
     #[test]
     fn draws_title_close_and_action() {
-        let buf = paint(Rect::new(0, 0, 30, 6), true, 1.0, Some("graph"));
+        let buf = paint(Rect::new(0, 0, 30, 6), true, 1.0, &["graph"]);
         let top = row(&buf, 0);
         assert!(top.starts_with("█ Title ─"), "{top}");
         assert!(top.ends_with("[X]─┐"), "{top}");
@@ -370,26 +357,26 @@ mod tests {
     fn focus_reveals_the_title_left_to_right() {
         let accent = THEMES[0].accent;
         // "Title" starts at x = 2. Half of five characters rounds to three.
-        let half = paint(Rect::new(0, 0, 30, 6), true, 0.5, None);
+        let half = paint(Rect::new(0, 0, 30, 6), true, 0.5, &[]);
         for x in 2..=4 {
             assert_eq!(half[(x, 0)].bg, accent, "x = {x} should be revealed");
         }
         assert_ne!(half[(5, 0)].bg, accent, "the tail is still hidden");
 
-        let full = paint(Rect::new(0, 0, 30, 6), true, 1.0, None);
+        let full = paint(Rect::new(0, 0, 30, 6), true, 1.0, &[]);
         assert_eq!(full[(5, 0)].bg, accent);
         assert_eq!(full[(2, 0)].fg, THEMES[0].background);
         assert_eq!(full[(7, 0)].symbol(), " ");
         assert_eq!(full[(7, 0)].bg, accent);
 
-        let none = paint(Rect::new(0, 0, 30, 6), false, 0.0, None);
+        let none = paint(Rect::new(0, 0, 30, 6), false, 0.0, &[]);
         assert_ne!(none[(2, 0)].bg, accent);
     }
 
     #[test]
     fn action_button_highlights_its_shortcut_letter() {
         let rect = Rect::new(0, 0, 30, 6);
-        let buf = paint(rect, false, 0.0, Some("graph"));
+        let buf = paint(rect, false, 0.0, &["graph"]);
         let button = action_rect(rect, "graph").unwrap();
         // "[graph]": the bracket is border-colored, `g` is the accent hint,
         // and the rest is muted.
@@ -405,17 +392,17 @@ mod tests {
     #[test]
     fn focus_fill_includes_the_space_after_the_marker() {
         let accent = THEMES[0].accent;
-        let buf = paint(Rect::new(0, 0, 30, 6), true, 1.0, None);
+        let buf = paint(Rect::new(0, 0, 30, 6), true, 1.0, &[]);
         assert_eq!(buf[(1, 0)].bg, accent, "space after the marker is filled");
         assert_eq!(buf[(1, 0)].fg, THEMES[0].background);
         // Fully unfocused: the space stays plain.
-        let buf = paint(Rect::new(0, 0, 30, 6), false, 0.0, None);
+        let buf = paint(Rect::new(0, 0, 30, 6), false, 0.0, &[]);
         assert_ne!(buf[(1, 0)].bg, accent);
     }
 
     #[test]
     fn unfocused_uses_plain_corner() {
-        let buf = paint(Rect::new(0, 0, 20, 4), false, 0.0, None);
+        let buf = paint(Rect::new(0, 0, 20, 4), false, 0.0, &[]);
         assert!(row(&buf, 0).starts_with("┌ Title"));
         assert!(row(&buf, 3).starts_with("└"));
         assert!(!row(&buf, 0).contains('█'));
@@ -430,7 +417,7 @@ mod tests {
             "Title",
             true,
             1.0,
-            Some("graph"),
+            &["graph"],
             &THEMES[0],
         );
         let row0 = row(&buf, 0);
@@ -451,19 +438,19 @@ mod tests {
                 "Title",
                 progress > 0.0,
                 progress,
-                None,
+                &[],
                 &THEMES[0],
             );
             assert_eq!(buf[(0, 0)].symbol(), glyph.to_string());
         }
         // A fully unfocused panel keeps its plain corner.
-        let buf = paint(Rect::new(0, 0, 20, 4), false, 0.0, None);
+        let buf = paint(Rect::new(0, 0, 20, 4), false, 0.0, &[]);
         assert_eq!(buf[(0, 0)].symbol(), "┌");
     }
 
     #[test]
     fn clears_outside_and_inside_footprint() {
-        let buf = paint(Rect::new(2, 1, 12, 4), false, 0.0, None);
+        let buf = paint(Rect::new(2, 1, 12, 4), false, 0.0, &[]);
         // Outside the rect the junk remains.
         assert_eq!(buf[(0, 0)].symbol(), "x");
         // Inside is cleared to spaces except the border.
@@ -480,7 +467,7 @@ mod tests {
                 "T",
                 true,
                 1.0,
-                Some("action"),
+                &["action"],
                 &THEMES[0],
             );
         }

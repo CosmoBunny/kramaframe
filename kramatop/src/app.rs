@@ -174,7 +174,7 @@ impl App {
 
         let mut history = History::new();
         history.push_at(&snapshot, 0);
-        history.push_disk_usage(disk_usage(&snapshot.disk.mounts, 0), 0);
+        history.push_disk_usage(disk_usage(&snapshot.disk.storages, 0), 0);
 
         let bars = Bars::new(&snapshot);
         let mut displayed = BarValues::from_snapshot(&snapshot);
@@ -285,7 +285,7 @@ impl App {
             if self.clamp_disk_selection() {
                 self.history.reset_disk_usage();
             }
-            let used = disk_usage(&self.snapshot.disk.mounts, self.disk_selected);
+            let used = disk_usage(&self.snapshot.disk.storages, self.disk_selected);
             self.history
                 .push_disk_usage(used, self.elapsed.as_millis() as u64);
             self.since_sample = Duration::ZERO;
@@ -441,16 +441,10 @@ impl App {
         self.handle_key(key.code);
     }
 
-    /// Search input events. `Alt+F` toggles the field closed and keeps the
-    /// filter so the results can be selected; `Enter` commits the same way.
-    /// `Esc` and `Shift+M` cancel and clear it.
+    /// Search input events. `Enter` closes the field and keeps the filter so
+    /// the results can be selected; `Esc` and `Shift+M` cancel and clear it.
     fn handle_search_key(&mut self, key: &KeyEvent) {
-        let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
-        if alt && matches!(key.code, KeyCode::Char('f') | KeyCode::Char('F')) {
-            self.close_search(false);
-            return;
-        }
         if shift && matches!(key.code, KeyCode::Char('m') | KeyCode::Char('M')) {
             self.close_search(true);
             return;
@@ -530,13 +524,6 @@ impl App {
         if self.menu_open || self.show_help {
             return false;
         }
-        if alt && !shift && matches!(key.code, KeyCode::Char('f') | KeyCode::Char('F')) {
-            if self.process_focused() {
-                self.open_search();
-                return true;
-            }
-            return false;
-        }
         if alt && !shift && matches!(key.code, KeyCode::Char('o') | KeyCode::Char('O')) {
             self.rotate_focused_panel();
             return true;
@@ -558,17 +545,19 @@ impl App {
     }
 
     pub fn handle_key(&mut self, code: KeyCode) {
-        // The action button hints its first letter: `[d]etail`, `[g]raph`,
-        // `[m]enu`. Lowercase only, so `G` stays free for graph style.
+        // Every action button hints its first letter: `[f]req`,
+        // `[d]etail`, `[g]raph`. Lowercase only, so `G` stays free for the
+        // graph style.
         if let KeyCode::Char(ch) = code
             && !self.menu_open
             && !self.show_help
-            && let Some(label) = self.action_label(self.focused)
-            && label.starts_with(ch)
         {
             let panel = self.focused;
-            self.trigger_action(panel);
-            return;
+            let labels = self.action_labels(panel);
+            if let Some(label) = labels.iter().copied().find(|label| label.starts_with(ch)) {
+                self.run_action(panel, label);
+                return;
+            }
         }
         match code {
             KeyCode::Char('q') | KeyCode::Char('Q') => self.quit = true,
@@ -612,6 +601,14 @@ impl App {
                 self.show_help = !self.show_help;
                 self.drag = None;
                 self.animator.toggle_help(self.show_help);
+            }
+
+            // `f` opens the process search (the footer no longer carries a
+            // menu button; `m` or `Esc` opens the menu).
+            KeyCode::Char('f') | KeyCode::Char('F')
+                if !self.menu_open && !self.show_help && self.process_focused() =>
+            {
+                self.open_search();
             }
 
             // First letter of a process header selects that column; pressing
@@ -658,17 +655,6 @@ impl App {
                 self.config.graph_style = self.config.graph_style.next();
             }
 
-            // `[f]req` button on the CPU graph swaps the upper half between
-            // CPU usage and clock speed.
-            KeyCode::Char('f') | KeyCode::Char('F')
-                if !self.menu_open
-                    && !self.show_help
-                    && self.focused == Panel::Cpu
-                    && self.panels.mode(Panel::Cpu) == Some(Mode::Graph) =>
-            {
-                self.cpu_freq = !self.cpu_freq;
-            }
-
             KeyCode::Esc => {
                 if self.menu_open {
                     self.menu_open = false;
@@ -676,6 +662,10 @@ impl App {
                 } else if self.show_help {
                     self.show_help = false;
                     self.animator.toggle_help(false);
+                } else {
+                    self.menu_open = true;
+                    self.drag = None;
+                    self.animator.toggle_menu(true);
                 }
             }
 
@@ -692,7 +682,7 @@ impl App {
                 let index = self.menu_index;
                 self.apply_menu(index);
             }
-            KeyCode::Enter if !self.show_help => {
+            KeyCode::Enter if !self.show_help && self.focused != Panel::Process => {
                 let panel = self.focused;
                 self.trigger_action(panel);
             }
@@ -781,22 +771,39 @@ impl App {
         self.after_visibility(panel, true, false);
     }
 
-    /// Runs a panel's action button: module panels toggle detail/graph and
-    /// the process table opens the menu.
+    /// Runs a panel's primary action: module panels toggle detail/graph.
+    /// The process table has no footer action any more.
     fn trigger_action(&mut self, panel: Panel) {
         let Some(mode) = self.panels.mode(panel) else {
             return;
         };
         if panel == Panel::Process {
-            self.menu_open = true;
-            self.animator.toggle_menu(true);
             return;
         }
         let target = match mode {
             Mode::Detail => Mode::Graph,
             Mode::Graph => Mode::Detail,
         };
-        self.panels.toggle(panel, target);
+        self.set_panel_mode(panel, target);
+    }
+
+    /// Runs one named footer action.
+    fn run_action(&mut self, panel: Panel, label: &str) {
+        match label {
+            "freq" => self.cpu_freq = !self.cpu_freq,
+            "graph" => self.set_panel_mode(panel, Mode::Graph),
+            "detail" => self.set_panel_mode(panel, Mode::Detail),
+            _ => {}
+        }
+    }
+
+    /// Switches a visible panel between detail and graph in place.
+    fn set_panel_mode(&mut self, panel: Panel, mode: Mode) {
+        if self.panels.mode(panel).is_none() {
+            return;
+        }
+        self.panels.set(panel, mode);
+        self.session_dirty = true;
     }
 
     /// Moves focus to the nearest visible panel in `dir`.
@@ -939,27 +946,13 @@ impl App {
                 self.close_panel(panel);
                 return;
             }
-            if panel == Panel::Cpu && self.panels.mode(panel) == Some(Mode::Graph) {
-                let actions = ["freq", "detail"];
-                if let Some((index, _)) = frame::action_rects(rect, &actions)
-                    .into_iter()
-                    .find(|(_, button)| contains(*button, x, y))
-                {
-                    self.set_focus(panel);
-                    if index == 0 {
-                        self.cpu_freq = !self.cpu_freq;
-                    } else {
-                        self.trigger_action(panel);
-                    }
-                    return;
-                }
-            } else if self
-                .action_label(panel)
-                .and_then(|label| frame::action_rect(rect, label))
-                .is_some_and(|button| contains(button, x, y))
+            let actions = self.action_labels(panel);
+            if let Some((index, _)) = frame::action_rects(rect, actions)
+                .into_iter()
+                .find(|(_, button)| contains(*button, x, y))
             {
                 self.set_focus(panel);
-                self.trigger_action(panel);
+                self.run_action(panel, actions[index]);
                 return;
             }
 
@@ -1121,8 +1114,8 @@ impl App {
     }
 
     /// The mount the disk panel is showing, if any.
-    pub fn selected_mount(&self) -> Option<&crate::metrics::DiskMount> {
-        self.snapshot.disk.mounts.get(self.disk_selected)
+    pub fn selected_storage(&self) -> Option<&crate::metrics::DiskStorage> {
+        self.snapshot.disk.storages.get(self.disk_selected)
     }
 
     pub fn interval(&self) -> Duration {
@@ -1370,7 +1363,7 @@ impl App {
     /// Keeps the disk selection inside the mount list; returns whether it
     /// moved because the list shrank or grew.
     fn clamp_disk_selection(&mut self) -> bool {
-        let len = self.snapshot.disk.mounts.len();
+        let len = self.snapshot.disk.storages.len();
         let max = len.saturating_sub(1);
         let before = self.disk_selected;
         self.disk_selected = self.disk_selected.min(max);
@@ -1378,7 +1371,7 @@ impl App {
     }
 
     fn move_disk_selection(&mut self, delta: isize) {
-        let len = self.snapshot.disk.mounts.len();
+        let len = self.snapshot.disk.storages.len();
         if len == 0 {
             return;
         }
@@ -1422,12 +1415,15 @@ impl App {
     }
 
     /// Label of the focused panel's contextual action button.
-    pub fn action_label(&self, panel: Panel) -> Option<&'static str> {
+    pub fn action_labels(&self, panel: Panel) -> &'static [&'static str] {
         match (panel, self.panels.mode(panel)) {
-            (Panel::Process, Some(_)) => Some("menu"),
-            (_, Some(Mode::Detail)) => Some("graph"),
-            (_, Some(Mode::Graph)) => Some("detail"),
-            _ => None,
+            // The process table has no footer action: `f` searches and the
+            // menu opens with `m` or `Esc`.
+            (Panel::Process, Some(_)) => &[],
+            (Panel::Cpu, Some(Mode::Graph)) => &["freq", "detail"],
+            (_, Some(Mode::Detail)) => &["graph"],
+            (_, Some(Mode::Graph)) => &["detail"],
+            _ => &[],
         }
     }
 
@@ -1501,12 +1497,13 @@ impl App {
         }
         hash.u32(quantize(snap.disk.read_rate, 1.0));
         hash.u32(quantize(snap.disk.write_rate, 1.0));
-        hash.u32(snap.disk.mounts.len() as u32);
-        for mount in snap.disk.mounts.iter().take(16) {
-            hash.str(&mount.mount);
-            hash.u64(mount.total);
-            hash.u64(mount.used);
-            hash.u64(mount.avail);
+        hash.u32(snap.disk.storages.len() as u32);
+        for storage in snap.disk.storages.iter().take(16) {
+            hash.str(&storage.name);
+            hash.u64(storage.total);
+            hash.u64(storage.used);
+            hash.u64(storage.avail);
+            hash.u32(storage.mounts as u32);
         }
         hash.u32(snap.disk.health.len() as u32);
         for health in &snap.disk.health {
@@ -1673,7 +1670,7 @@ fn contains(rect: Rect, x: u16, y: u16) -> bool {
 }
 
 /// Used fraction of mount `index`, or zero when there is no such mount.
-fn disk_usage(mounts: &[crate::metrics::DiskMount], index: usize) -> f32 {
+fn disk_usage(mounts: &[crate::metrics::DiskStorage], index: usize) -> f32 {
     mounts.get(index).map_or(0.0, |mount| {
         if mount.total == 0 {
             0.0
@@ -2101,7 +2098,7 @@ mod tests {
     #[test]
     fn changing_focus_away_from_process_closes_the_search() {
         let (mut app, _) = make_app();
-        app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::ALT));
+        app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::NONE));
         type_text(&mut app, "proc");
         assert!(app.search_open());
         app.set_focus(Panel::Cpu);
@@ -2112,7 +2109,7 @@ mod tests {
     #[test]
     fn search_cursor_moves_and_edits_at_its_position() {
         let (mut app, _) = make_app();
-        app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::ALT));
+        app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::NONE));
         type_text(&mut app, "abc");
         assert_eq!(app.search_query(), "abc");
         assert_eq!(app.search_cursor(), 3);
@@ -2145,23 +2142,20 @@ mod tests {
     }
 
     #[test]
-    fn alt_f_again_reverses_the_search_reveal() {
+    fn esc_reverses_the_search_reveal() {
         let (mut app, _) = make_app();
-        app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::ALT));
+        app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::NONE));
         for _ in 0..20 {
             app.tick(Duration::from_millis(16));
         }
         let peak = app.search_progress();
         assert!(peak > 0.1, "search is opening: {peak}");
-        app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::ALT));
+        app.handle_key_event(key(KeyCode::Esc, KeyModifiers::NONE));
         assert!(!app.search_open());
         for _ in 0..10 {
             app.tick(Duration::from_millis(16));
         }
-        assert!(
-            app.search_progress() < peak,
-            "second Alt+F reverses the wipe"
-        );
+        assert!(app.search_progress() < peak, "closing reverses the wipe");
     }
 
     #[test]
@@ -2209,9 +2203,9 @@ mod tests {
     }
 
     #[test]
-    fn alt_f_filters_by_name_and_esc_clears_it() {
+    fn f_filters_by_name_and_esc_clears_it() {
         let (mut app, _) = make_app();
-        app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::ALT));
+        app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::NONE));
         assert!(app.search_open());
 
         type_text(&mut app, "proc1");
@@ -2225,20 +2219,20 @@ mod tests {
         assert_eq!(app.visible_processes().len(), 1);
 
         // Reopen with the query intact, then cancel with Esc.
-        app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::ALT));
+        app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::NONE));
         assert_eq!(app.search_query(), "proc1");
         app.handle_key_event(key(KeyCode::Esc, KeyModifiers::NONE));
         assert!(!app.search_open());
         assert_eq!(app.search_query(), "", "Esc clears the filter");
         assert_eq!(app.visible_processes().len(), 3);
 
-        // Alt+F toggles the field closed but keeps the filter, so the table
-        // can still be navigated among the results.
-        app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::ALT));
+        // Enter closes the field but keeps the filter, so the table can
+        // still be navigated among the results.
+        app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::NONE));
         type_text(&mut app, "proc1");
-        app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::ALT));
+        app.handle_key_event(key(KeyCode::Enter, KeyModifiers::NONE));
         assert!(!app.search_open());
-        assert_eq!(app.search_query(), "proc1", "Alt+F keeps the filter");
+        assert_eq!(app.search_query(), "proc1", "Enter keeps the filter");
         assert_eq!(app.visible_processes().len(), 1);
         app.handle_key_event(key(KeyCode::Down, KeyModifiers::NONE));
         assert_eq!(app.process_cursor(), 0);
@@ -2247,7 +2241,7 @@ mod tests {
     #[test]
     fn search_matches_a_numeric_pid() {
         let (mut app, _) = make_app();
-        app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::ALT));
+        app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::NONE));
         type_text(&mut app, "101");
         let visible: Vec<u32> = app.visible_processes().iter().map(|p| p.pid).collect();
         assert_eq!(visible, vec![101]);
@@ -2265,7 +2259,7 @@ mod tests {
         assert_eq!(app.process_sort(), (ProcessSort::Pid, false));
         assert!(app.process_marks().contains(&101));
 
-        app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::ALT));
+        app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::NONE));
         type_text(&mut app, "proc2");
         assert_eq!(
             app.process_cursor(),
@@ -2533,7 +2527,7 @@ mod tests {
         assert_eq!(app.focused_panel(), Panel::Cpu);
 
         // Clicking the action button toggles detail -> graph.
-        let label = app.action_label(Panel::Cpu).unwrap();
+        let label = app.action_labels(Panel::Cpu)[0];
         let action = crate::ui::frame::action_rect(cpu, label).unwrap();
         click(&mut app, action.x + 1, action.y);
         assert_eq!(app.panel_mode(Panel::Cpu), Some(Mode::Graph));
