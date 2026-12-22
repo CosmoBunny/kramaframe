@@ -105,13 +105,12 @@ fn short_size(bytes: u64) -> SmallStr<8> {
     out
 }
 
-/// Draws the fixed floppy icon: solid body, a capacity label and a three-row
-/// usage bar; the free margin on the right and bottom is a gray surface (the
-/// `*` of the original art means available space).
+/// Draws the floppy icon: a complete rounded body with a gray face (the
+/// available space from the art), a capacity tag and a three-row usage bar.
 fn draw_floppy(buf: &mut Buffer, area: Rect, storage: &DiskStorage, theme: &Theme) {
     let width = area.width.min(FLOPPY_WIDTH);
     let height = area.height.min(FLOPPY_HEIGHT);
-    if width < 6 || height < 3 {
+    if width < 10 || height < 6 {
         return;
     }
     let used = if storage.total == 0 {
@@ -120,59 +119,47 @@ fn draw_floppy(buf: &mut Buffer, area: Rect, storage: &DiskStorage, theme: &Them
         (storage.used as f32 / storage.total as f32).clamp(0.0, 1.0)
     };
     let body = Style::default().fg(theme.secondary);
-    // `*` in the art is available space: paint it as a gray surface.
+    // The face of the disk is the available space: a gray surface.
     let free = Style::default().bg(theme.surface);
-    let label_style = Style::default().fg(theme.background).bg(theme.secondary);
-    let bar_style = Style::default().fg(theme.accent);
+    let tag_style = Style::default().fg(theme.background).bg(theme.accent);
+    let bar_style = Style::default().fg(theme.accent).bg(theme.surface);
 
-    let inner_w = width as usize;
     for y in 0..height {
         for x in 0..width {
-            let (symbol, style) = match (x, y) {
-                (_, 0) => ("█", body),
-                (_, 7) if y == height - 1 => {
-                    if x < 10 {
-                        ("█", body)
-                    } else {
-                        (" ", free)
-                    }
-                }
-                (0 | 1, _) => ("█", body),
-                (16 | 17, 1..=6) => (" ", free),
-                _ => (" ", Style::default()),
-            };
+            let border = x <= 1 || x == width - 1 || y == 0 || y == height - 1;
             let cell = &mut buf[(area.x + x, area.y + y)];
-            cell.set_symbol(symbol);
-            cell.set_style(style);
+            if border {
+                cell.set_symbol("█");
+                cell.set_style(body);
+            } else {
+                cell.set_symbol(" ");
+                cell.set_style(free);
+            }
         }
     }
 
-    // Capacity label on the third row: a solid tag around the short size.
-    if height >= 3 && inner_w >= 9 {
+    // Capacity tag on the second row, inside the face.
+    if height >= 4 && width >= 12 {
         let capacity = short_size(storage.total);
         let text = capacity.as_str();
-        let tag_w = text.chars().count() + 2;
-        let start = 4usize.min(inner_w.saturating_sub(tag_w + 1));
-        buf.set_string(
-            area.x + start as u16,
-            area.y + 2,
-            format!("█{text}█"),
-            label_style,
-        );
+        let inner_left = 4u16;
+        let tag = format!("█{text}█");
+        let room = width.saturating_sub(inner_left + 2) as usize;
+        let clipped: String = tag.chars().take(room).collect();
+        buf.set_string(area.x + inner_left, area.y + 2, clipped, tag_style);
     }
 
-    // Three rows of eight cells: the filled share of 24 slots, row-major.
-    if height >= 6 && inner_w >= 13 {
+    // Three rows of eight cells: the filled share, row-major.
+    if height >= 6 && width >= 13 {
         let slots = 8 * 3;
         let filled = (used * slots as f32).round() as usize;
         for row in 0..3 {
             for cell in 0..8 {
                 let slot = row * 8 + cell;
-                let glyph = if slot < filled { "▀" } else { " " };
                 let x = area.x + 4 + cell as u16;
                 let y = area.y + 3 + row as u16;
                 let target = &mut buf[(x, y)];
-                target.set_symbol(glyph);
+                target.set_symbol(if slot < filled { "▀" } else { " " });
                 target.set_style(bar_style);
             }
         }
@@ -385,9 +372,9 @@ mod tests {
             .draw(|frame| render(frame, &app, frame.area(), &crate::theme::THEMES[0]))
             .unwrap();
         let buf = terminal.backend().buffer();
-        // Panel border at x 0; the floppy starts at x 1 and its margin at 17.
-        assert_eq!(buf[(17, 2)].symbol(), " ");
-        assert_eq!(buf[(17, 2)].bg, crate::theme::THEMES[0].surface);
+        // Panel border at x 0; the floppy face is the gray interior.
+        assert_eq!(buf[(16, 2)].symbol(), " ");
+        assert_eq!(buf[(16, 2)].bg, crate::theme::THEMES[0].surface);
     }
 
     #[test]

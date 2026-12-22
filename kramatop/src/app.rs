@@ -714,6 +714,11 @@ impl App {
             return;
         }
         self.after_visibility(panel, was_shown, now_shown);
+        // Opening a panel makes it the focused one, so it draws at full
+        // brightness instead of as a faded background box.
+        if now_shown {
+            self.set_focus(panel);
+        }
     }
 
     /// Menu `←`/`→`: open the selected panel in detail/graph, or switch an
@@ -1878,6 +1883,17 @@ mod tests {
         app.handle_key(KeyCode::Char('0'));
         app.handle_key(KeyCode::Char('7'));
         assert_eq!(app.panel_mode(Panel::Net), None);
+    }
+
+    #[test]
+    fn opening_a_panel_focuses_it() {
+        let (mut app, _) = make_app();
+        app.handle_key(KeyCode::Char('5'));
+        assert!(app.panels().is_shown(Panel::Disk));
+        assert_eq!(app.focused_panel(), Panel::Disk, "opened panel is focused");
+        app.handle_key(KeyCode::Char('5'));
+        assert!(!app.panels().is_shown(Panel::Disk));
+        assert_ne!(app.focused_panel(), Panel::Disk, "hidden panel loses focus");
     }
 
     #[test]
