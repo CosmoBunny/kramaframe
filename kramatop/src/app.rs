@@ -706,7 +706,11 @@ impl App {
     /// Shows or hides `panel`, keeping the mode it already had (detail when it
     /// was hidden). Used by the digit keys and the menu.
     fn toggle_panel(&mut self, panel: Panel) {
-        let mode = self.panels.mode(panel).unwrap_or(Mode::Detail);
+        let mode = self
+            .panels
+            .mode(panel)
+            .or_else(|| panel.only_mode())
+            .unwrap_or(Mode::Detail);
         let was_shown = self.panels.is_shown(panel);
         self.panels.toggle(panel, mode);
         let now_shown = self.panels.is_shown(panel);
@@ -731,7 +735,7 @@ impl App {
         let Some(panel) = Panel::from_menu(self.menu_index) else {
             return;
         };
-        if mode == Mode::Graph && !panel.has_graph() {
+        if !panel.supports_mode(mode) {
             return;
         }
         let was_shown = self.panels.is_shown(panel);
@@ -743,6 +747,7 @@ impl App {
         self.session_dirty = true;
         if !was_shown {
             self.after_visibility(panel, false, true);
+            self.set_focus(panel);
         }
     }
 
@@ -776,20 +781,12 @@ impl App {
         self.after_visibility(panel, true, false);
     }
 
-    /// Runs a panel's primary action: module panels toggle detail/graph.
-    /// The process table has no footer action any more.
+    /// Runs a panel's primary (first) footer action. The process table has
+    /// no footer action; the CPU graph's first action is `freq`.
     fn trigger_action(&mut self, panel: Panel) {
-        let Some(mode) = self.panels.mode(panel) else {
-            return;
-        };
-        if panel == Panel::Process {
-            return;
+        if let Some(label) = self.action_labels(panel).first().copied() {
+            self.run_action(panel, label);
         }
-        let target = match mode {
-            Mode::Detail => Mode::Graph,
-            Mode::Graph => Mode::Detail,
-        };
-        self.set_panel_mode(panel, target);
     }
 
     /// Runs one named footer action.
@@ -804,7 +801,7 @@ impl App {
 
     /// Switches a visible panel between detail and graph in place.
     fn set_panel_mode(&mut self, panel: Panel, mode: Mode) {
-        if self.panels.mode(panel).is_none() {
+        if self.panels.mode(panel).is_none() || !panel.supports_mode(mode) {
             return;
         }
         self.panels.set(panel, mode);
@@ -1425,7 +1422,7 @@ impl App {
             // The process table has no footer action: `f` searches and the
             // menu opens with `m` or `Esc`.
             (Panel::Process, Some(_)) => &[],
-            (Panel::Cpu, Some(Mode::Graph)) => &["freq", "detail"],
+            (Panel::Cpu, Some(Mode::Graph)) => &["freq"],
             (_, Some(Mode::Detail)) => &["graph"],
             (_, Some(Mode::Graph)) => &["detail"],
             _ => &[],
@@ -1876,7 +1873,12 @@ mod tests {
             app.handle_key(KeyCode::Char(key));
             assert_eq!(app.panels().is_shown(panel), was_shown, "key {key}");
             if was_shown {
-                assert_eq!(app.panel_mode(panel), Some(Mode::Detail), "key {key}");
+                let expected = if panel == Panel::Cpu {
+                    Mode::Graph
+                } else {
+                    Mode::Detail
+                };
+                assert_eq!(app.panel_mode(panel), Some(expected), "key {key}");
             }
         }
         // Old digits no longer open panels.
@@ -1956,11 +1958,11 @@ mod tests {
         app.handle_key(KeyCode::Enter);
         assert!(app.panels().is_shown(Panel::Cpu));
 
-        // Right switches the selected panel to its graph, left back.
+        // CPU is graph-only: left/right keep it in graph mode.
         app.handle_key(KeyCode::Right);
         assert_eq!(app.panel_mode(Panel::Cpu), Some(Mode::Graph));
         app.handle_key(KeyCode::Left);
-        assert_eq!(app.panel_mode(Panel::Cpu), Some(Mode::Detail));
+        assert_eq!(app.panel_mode(Panel::Cpu), Some(Mode::Graph));
 
         // Esc closes the menu.
         app.handle_key(KeyCode::Esc);
@@ -2358,7 +2360,6 @@ mod tests {
     fn f_swaps_the_cpu_graph_upper_half_and_changes_the_frame() {
         let (mut app, _) = make_app();
         app.handle_key_event(key(KeyCode::Up, KeyModifiers::ALT));
-        app.handle_key(KeyCode::Char('g'));
         assert_eq!(app.panel_mode(Panel::Cpu), Some(Mode::Graph));
         assert!(!app.cpu_freq_view());
         let before = app.frame_signature();
@@ -2376,13 +2377,22 @@ mod tests {
         let (mut app, _) = make_app();
         app.handle_key_event(key(KeyCode::Up, KeyModifiers::ALT));
         assert_eq!(app.focused_panel(), Panel::Cpu);
-        assert_eq!(app.panel_mode(Panel::Cpu), Some(Mode::Detail));
-
-        // The button names the action: [g]raph while detailed, [d]etail back.
-        app.handle_key(KeyCode::Char('g'));
+        // CPU is graph-only and its button is [f]req.
         assert_eq!(app.panel_mode(Panel::Cpu), Some(Mode::Graph));
+        assert_eq!(app.action_labels(Panel::Cpu), &["freq"]);
+        app.handle_key(KeyCode::Char('f'));
+        assert!(app.cpu_freq_view());
+        app.handle_key(KeyCode::Char('f'));
+        assert!(!app.cpu_freq_view());
+
+        // RAM still has [g]raph / [d]etail actions.
+        app.handle_key_event(key(KeyCode::Right, KeyModifiers::ALT));
+        assert_eq!(app.focused_panel(), Panel::Ram);
+        assert_eq!(app.panel_mode(Panel::Ram), Some(Mode::Detail));
+        app.handle_key(KeyCode::Char('g'));
+        assert_eq!(app.panel_mode(Panel::Ram), Some(Mode::Graph));
         app.handle_key(KeyCode::Char('d'));
-        assert_eq!(app.panel_mode(Panel::Cpu), Some(Mode::Detail));
+        assert_eq!(app.panel_mode(Panel::Ram), Some(Mode::Detail));
 
         // Uppercase G still cycles the graph style.
         let style = app.graph_style();
@@ -2521,11 +2531,11 @@ mod tests {
         app.handle_key_event(key(KeyCode::Up, KeyModifiers::ALT));
         assert_eq!(app.focused_panel(), Panel::Cpu);
         let rect = app.panel_rect(Panel::Cpu);
-        assert_eq!(app.panel_mode(Panel::Cpu), Some(Mode::Detail));
-
-        // Enter toggles detail -> graph in place.
-        app.handle_key(KeyCode::Enter);
         assert_eq!(app.panel_mode(Panel::Cpu), Some(Mode::Graph));
+
+        // Enter runs the first action, which is [f]req on the CPU graph.
+        app.handle_key(KeyCode::Enter);
+        assert!(app.cpu_freq_view());
         assert_eq!(app.panel_rect(Panel::Cpu), rect);
 
         app.handle_key(KeyCode::Char('x'));
@@ -2542,11 +2552,11 @@ mod tests {
         click(&mut app, cpu.x + 3, cpu.y + 2);
         assert_eq!(app.focused_panel(), Panel::Cpu);
 
-        // Clicking the action button toggles detail -> graph.
+        // Clicking the CPU graph's action button toggles [f]req.
         let label = app.action_labels(Panel::Cpu)[0];
         let action = crate::ui::frame::action_rect(cpu, label).unwrap();
         click(&mut app, action.x + 1, action.y);
-        assert_eq!(app.panel_mode(Panel::Cpu), Some(Mode::Graph));
+        assert!(app.cpu_freq_view());
         assert_eq!(app.panel_rect(Panel::Cpu), cpu);
 
         // Dragging RAM's shared left border right shrinks it while CPU grows.
@@ -2705,16 +2715,13 @@ mod tests {
     #[test]
     fn signature_tracks_bar_cells_within_one_percent() {
         let (mut app, _) = make_app();
-        let cpu = app.panel_rect(Panel::Cpu);
-        let inner_width = cpu.width - 2;
-        let rows = (cpu.height - 2).saturating_sub(1) as usize;
-        let count = app.displayed.cpu_cores.len().min(rows);
-        let label_w = crate::ui::cpu::digits(count.saturating_sub(1)).max(2);
-        let pct_w = if inner_width >= label_w + 1 + 4 { 4 } else { 0 };
-        let pct_x = inner_width.saturating_sub(pct_w);
-        let bar_x = label_w + 1;
-        let width = pct_x.saturating_sub(bar_x);
-        assert!(width > 0, "test panel should draw core bars");
+        let ram = app.panel_rect(Panel::Ram);
+        let inner_width = ram.width - 2;
+        let memory = &app.snapshot().memory;
+        // Use the label width at the low values the pair search probes.
+        let label_len = crate::ui::memory::entry_label_len("RAM", memory.used, memory.total, 0.0);
+        let width = crate::ui::memory::entry_bar_width(inner_width, label_len);
+        assert!(width > 0, "test panel should draw RAM bars");
 
         // Find two values inside one displayed percent whose filled cell
         // count differs, so only the bar pixels actually change.
@@ -2728,9 +2735,9 @@ mod tests {
         });
         let (a, b) = pair.expect("a bar boundary should fall inside a percent");
 
-        app.displayed.cpu_cores[0] = a;
+        app.displayed.ram = a;
         let first = app.frame_signature();
-        app.displayed.cpu_cores[0] = b;
+        app.displayed.ram = b;
         let second = app.frame_signature();
         assert_ne!(
             first, second,
@@ -2875,7 +2882,8 @@ mod tests {
         // A layout that does not match the panels is replaced by a default tree.
         let text = "layout = \"cols(500;cpu;ram)\"\npanels = \"cpu:detail\"\nfocus = \"ram\"\n";
         let session = crate::config::Session::decode(text).expect("still decodes");
-        assert_eq!(session.panels.entries(), vec![(Panel::Cpu, Mode::Detail)]);
+        // CPU is graph-only, so a saved detail mode clamps to graph.
+        assert_eq!(session.panels.entries(), vec![(Panel::Cpu, Mode::Graph)]);
         assert_eq!(session.focused, Panel::Cpu);
         assert_eq!(session.tiling, Tiling::default_for(&session.panels, false));
 

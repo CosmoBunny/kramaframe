@@ -59,9 +59,22 @@ impl Panel {
         MENU_PANELS.get(index).copied()
     }
 
-    /// Panels that can also be drawn as a history graph.
-    pub fn has_graph(self) -> bool {
-        self != Panel::Process
+    /// Whether `panel` can be drawn in `mode`. The process table is detail
+    /// only and the CPU panel is graph only.
+    pub fn supports_mode(self, mode: Mode) -> bool {
+        !matches!(
+            (self, mode),
+            (Panel::Process, Mode::Graph) | (Panel::Cpu, Mode::Detail)
+        )
+    }
+
+    /// The only mode a single-mode panel supports.
+    pub fn only_mode(self) -> Option<Mode> {
+        match self {
+            Panel::Process => Some(Mode::Detail),
+            Panel::Cpu => Some(Mode::Graph),
+            _ => None,
+        }
     }
 
     /// Human-readable name used by the menu.
@@ -99,7 +112,7 @@ impl Default for PanelSet {
         // CPU + RAM detail and the process table make a useful first screen;
         // the GPU starts hidden since most machines have no readable counters.
         slots[Panel::Process.index()] = Some(Mode::Detail);
-        slots[Panel::Cpu.index()] = Some(Mode::Detail);
+        slots[Panel::Cpu.index()] = Some(Mode::Graph);
         slots[Panel::Ram.index()] = Some(Mode::Detail);
         Self { slots }
     }
@@ -117,6 +130,11 @@ impl PanelSet {
     /// Pressing a panel's key when it is hidden (or shown in the other mode)
     /// shows it in `mode`; pressing it again in the same mode hides it.
     pub fn toggle(&mut self, panel: Panel, mode: Mode) {
+        let mode = if panel.supports_mode(mode) {
+            mode
+        } else {
+            panel.only_mode().unwrap_or(mode)
+        };
         let slot = &mut self.slots[panel.index()];
         *slot = if *slot == Some(mode) {
             None
@@ -141,8 +159,13 @@ impl PanelSet {
         }
     }
 
-    /// Shows `panel` in `mode`.
+    /// Shows `panel` in `mode`, clamped to the modes the panel supports.
     pub fn set(&mut self, panel: Panel, mode: Mode) {
+        let mode = if panel.supports_mode(mode) {
+            mode
+        } else {
+            panel.only_mode().unwrap_or(mode)
+        };
         self.slots[panel.index()] = Some(mode);
     }
 }
@@ -231,13 +254,21 @@ mod tests {
     #[test]
     fn toggling_switches_modes_and_hides() {
         let mut set = PanelSet::default();
-        assert_eq!(set.mode(Panel::Cpu), Some(Mode::Detail));
-        set.toggle(Panel::Cpu, Mode::Graph);
+        // CPU is graph-only and RAM supports both modes.
         assert_eq!(set.mode(Panel::Cpu), Some(Mode::Graph));
-        set.toggle(Panel::Cpu, Mode::Graph);
+        assert_eq!(set.mode(Panel::Ram), Some(Mode::Detail));
+        set.toggle(Panel::Ram, Mode::Graph);
+        assert_eq!(set.mode(Panel::Ram), Some(Mode::Graph));
+        set.toggle(Panel::Ram, Mode::Graph);
+        assert_eq!(set.mode(Panel::Ram), None);
+        set.toggle(Panel::Ram, Mode::Detail);
+        assert_eq!(set.mode(Panel::Ram), Some(Mode::Detail));
+
+        // CPU clamps detail to graph and hides on the second press.
+        set.toggle(Panel::Cpu, Mode::Detail);
         assert_eq!(set.mode(Panel::Cpu), None);
         set.toggle(Panel::Cpu, Mode::Detail);
-        assert_eq!(set.mode(Panel::Cpu), Some(Mode::Detail));
+        assert_eq!(set.mode(Panel::Cpu), Some(Mode::Graph));
     }
 
     #[test]

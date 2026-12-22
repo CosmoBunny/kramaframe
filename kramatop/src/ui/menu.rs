@@ -218,9 +218,9 @@ mod tests {
         assert_eq!(marker(&set, MENU_ENTRIES), ' ');
 
         set.toggle(Panel::Cpu, crate::layout::Mode::Graph);
-        assert_eq!(marker(&set, 0), '●', "shown in graph is still filled");
-        set.toggle(Panel::Cpu, crate::layout::Mode::Graph);
         assert_eq!(marker(&set, 0), '○', "hidden after toggling off");
+        set.toggle(Panel::Cpu, crate::layout::Mode::Graph);
+        assert_eq!(marker(&set, 0), '●', "shown again");
     }
 
     #[test]

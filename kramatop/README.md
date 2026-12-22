@@ -108,7 +108,8 @@ no extra column; `↑`/`↓`, `j`/`k` and the mouse wheel scroll the window. `Sh
 overlays, and the palette gained `text` and `surface` roles for primary text
 and raised neutral backgrounds.
 
-The CPU graph also carries a small thread box on its right, vertically
+The CPU panel is graph-only (there is no CPU detail panel); its graph carries
+a small thread box on its right, vertically
 centered in the panel, with one line per core: the thread index on a light
 background, a gray-backed cyan usage sparkline, then the gray-backed
 temperature (heat-coloured) and usage. Index columns widen evenly for two- and
@@ -120,21 +121,21 @@ would get too narrow). The axis maximum and current total CPU percentage (or
 frequency in `freq` view) sit on the box's top border, and the observed
 temperature range on its bottom border. The bottom border of the panel itself
 shows the short CPU model and clock speed (`[i5-4210U @ 2.70 GHz]`) on the
-left and `[freq]` / `[detail]` buttons on the right; `f` swaps the upper graph
-between CPU usage and clock speed while the lower temperature graph stays in
-place.
+left and a `[freq]` button on the right; `f` swaps the upper graph between CPU
+usage and clock speed while the lower temperature graph stays in place.
 
 The disk panel groups real mounted filesystems by whole storage device
 (`sda`, `nvme0n1`; pseudo filesystems and duplicate bind mounts are dropped),
 with the device holding `/` first. The selected device's capacity sits in a
-fixed floppy icon with a ring chart for used space in its inner window; the
-margin that the original art drew as `*` (available space) is a gray surface
-instead. There is no separate usage bar beside it. The storage name,
-mounted-filesystem count, used/total, free space and percentage sit beside it,
-and `↑`/`↓` (or `j`/`k`) walk the devices. Its graph mirrors I/O on top
-(aggregate read/write from `/proc/diskstats`) and the selected device's usage
-history below; the footer summarizes drive health from NVMe sysfs attributes
-or a cached background `smartctl -A` probe.
+fixed floppy icon with a three-row usage bar in its inner window; the margin
+that the original art drew as `*` (available space) is a gray surface instead
+of a glyph, and the rest of the interior stays transparent. There is no
+separate usage bar beside it. The storage name, mounted-filesystem count,
+used/total, free space and percentage sit beside it, and `↑`/`↓` (or `j`/`k`)
+walk the devices. Its graph mirrors I/O on top (aggregate read/write from
+`/proc/diskstats`) and the selected device's usage history below; the footer
+summarizes drive health from NVMe sysfs attributes or a cached background
+`smartctl -A` probe.
 
 Memory sizes and network rates use `K`/`M`/`G`/`T` units instead of
 `KiB`/`MiB` suffixes. Summary labels keep aligned columns (`43.4    K`) while
