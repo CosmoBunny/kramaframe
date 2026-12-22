@@ -1,7 +1,7 @@
 //! Application state: the latest metrics snapshot, panel composition and the
 //! animation timelines.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -14,6 +14,7 @@ use crate::config::{Config, Session};
 use crate::history::History;
 use crate::layout::{self, Dir, Edges, Mode, PANEL_COUNT, Panel, PanelSet, Tiling};
 use crate::metrics::{Metrics, SystemSnapshot};
+use crate::profile::{Profile, Section};
 use crate::theme::Theme;
 use crate::ui::{bar, cpu, frame, memory};
 
@@ -55,6 +56,8 @@ pub struct App {
     custom_layout: bool,
     /// Whether the session file needs a rewrite after a layout change.
     session_dirty: bool,
+    /// Per-section timings collected for `--profile`.
+    profile: Profile,
     focused: Panel,
     drag: Option<Drag>,
     history: History,
@@ -116,6 +119,7 @@ impl App {
             displayed,
             custom_layout: false,
             session_dirty: false,
+            profile: Profile::default(),
             focused: Panel::Process,
             drag: None,
             history,
@@ -162,6 +166,7 @@ impl App {
 
     /// Advances animations and samples metrics when the interval elapsed.
     pub fn tick(&mut self, dt: Duration) {
+        let start = self.start_timer();
         if self.config.animations {
             self.animator.tick(dt);
         } else if self.animator.is_running() {
@@ -169,11 +174,19 @@ impl App {
             // transition instead of playing it frame by frame.
             self.animator.tick(Duration::from_secs(1));
         }
+        self.finish_timer(Section::Animator, start);
+
+        let start = self.start_timer();
         self.update_rects();
+        self.finish_timer(Section::Layout, start);
+
+        let start = self.start_timer();
         self.update_display();
+        self.finish_timer(Section::Bars, start);
 
         self.since_sample += dt;
         if self.since_sample >= self.config.interval {
+            let start = self.start_timer();
             self.snapshot = self.metrics.sample();
             self.history.push(&self.snapshot);
             self.since_sample = Duration::ZERO;
@@ -182,6 +195,18 @@ impl App {
                 self.animator.restart_bars(self.config.interval);
             }
             self.update_display();
+            self.finish_timer(Section::Sample, start);
+        }
+    }
+
+    /// Starts a section timer when `--profile` is on.
+    fn start_timer(&self) -> Option<Instant> {
+        self.config.profile.then(Instant::now)
+    }
+
+    fn finish_timer(&mut self, section: Section, start: Option<Instant>) {
+        if let Some(start) = start {
+            self.profile.record(section, start.elapsed());
         }
     }
 
@@ -731,6 +756,25 @@ impl App {
     /// How long the event loop may sleep before the next useful frame: the
     /// next animation frame while something animates, otherwise the next
     /// metrics sample (nothing can change in between).
+    /// Records a section timed outside the app (draw, signature, input).
+    pub fn record_profile(&mut self, section: Section, elapsed: Duration) {
+        if self.config.profile {
+            self.profile.record(section, elapsed);
+        }
+    }
+
+    /// Formatted `--profile` report, or `None` when profiling is off.
+    pub fn profile_report(&self, context: &str, elapsed: Duration) -> Option<String> {
+        self.config
+            .profile
+            .then(|| self.profile.report(context, elapsed))
+    }
+
+    /// Whether animation transitions are enabled.
+    pub fn animations(&self) -> bool {
+        self.config.animations
+    }
+
     pub fn poll_timeout(&self, elapsed: Duration, frame: Duration) -> Duration {
         if self.animator.is_running() {
             frame.checked_sub(elapsed).unwrap_or(Duration::ZERO)

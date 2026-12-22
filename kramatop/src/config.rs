@@ -50,6 +50,8 @@ pub struct Config {
     pub graph_style: GraphStyle,
     /// Maximum animation redraws per second.
     pub frame_rate: u32,
+    /// Whether to collect and print per-section timings.
+    pub profile: bool,
 }
 
 impl Default for Config {
@@ -62,6 +64,7 @@ impl Default for Config {
             graph_style: GraphStyle::default(),
             // 30 fps is smooth for a monitor and halves redraw cost.
             frame_rate: 30,
+            profile: false,
         }
     }
 }

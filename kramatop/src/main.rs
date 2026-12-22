@@ -8,9 +8,11 @@ mod fmt;
 mod history;
 mod layout;
 mod metrics;
+mod profile;
 mod theme;
 mod ui;
 
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -29,6 +31,7 @@ use ratatui::layout::Rect;
 use crate::app::App;
 use crate::config::{Config, SessionStore, default_session_path};
 use crate::metrics::default_backend;
+use crate::profile::Section;
 
 /// A lightweight terminal system monitor.
 #[derive(Parser, Debug)]
@@ -52,9 +55,12 @@ struct Cli {
     /// Ignore the saved session for this run and start from the default tiling.
     #[arg(long)]
     reset_layout: bool,
-    /// Maximum redraws per second (default 60; lower uses less CPU).
+    /// Maximum redraws per second (default 30; lower uses less CPU).
     #[arg(long, value_name = "N")]
     fps: Option<u32>,
+    /// Print per-section CPU timings when the monitor exits.
+    #[arg(long)]
+    profile: bool,
 }
 
 impl Cli {
@@ -70,6 +76,7 @@ impl Cli {
         if let Some(fps) = self.fps {
             config.frame_rate = fps.clamp(1, 240);
         }
+        config.profile = self.profile;
         config
     }
 }
@@ -99,7 +106,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     disable_raw_mode()?;
     ratatui::restore();
 
-    result
+    // The report is printed on the normal screen, after the alternate one.
+    if let Some(report) = result? {
+        println!("{report}");
+    }
+    Ok(())
 }
 
 /// Minimum gap between session writes while the layout keeps changing.
@@ -109,7 +120,8 @@ fn run(
     terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
     mut app: App,
     store: &SessionStore,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    let started = Instant::now();
     let tick_rate = app.frame_period();
     let size = terminal.size()?;
     app.resize(Rect::new(0, 0, size.width, size.height));
@@ -119,9 +131,27 @@ fn run(
 
     while !app.quit() {
         // Only redraw when something visible changed; idle frames are free.
+        let timer = Instant::now();
         let signature = app.frame_signature();
+        app.record_profile(Section::Signature, timer.elapsed());
+
         if last_signature != Some(signature) {
-            terminal.draw(|f| ui::render(f, &app))?;
+            // Same steps as `Terminal::draw`, split so widget rendering and
+            // the framebuffer write are timed separately.
+            terminal.autoresize()?;
+            let timer = Instant::now();
+            {
+                let mut frame = terminal.get_frame();
+                ui::render(&mut frame, &app);
+            }
+            app.record_profile(Section::Render, timer.elapsed());
+
+            let timer = Instant::now();
+            terminal.flush()?;
+            terminal.hide_cursor()?;
+            terminal.swap_buffers();
+            terminal.backend_mut().flush()?;
+            app.record_profile(Section::Flush, timer.elapsed());
             last_signature = Some(signature);
         }
 
@@ -130,13 +160,19 @@ fn run(
         // animation running there is nothing to draw until the next sample,
         // so sleep all the way to it instead of waking 60 times a second.
         let timeout = app.poll_timeout(last.elapsed(), tick_rate);
+        let timer = Instant::now();
+        let had_event = event::poll(timeout)?;
+        app.record_profile(Section::Wait, timer.elapsed());
+
+        let timer = Instant::now();
         let mut redraw = false;
-        if event::poll(timeout)? {
+        if had_event {
             redraw |= handle_event(&mut app, event::read()?);
             while event::poll(Duration::ZERO)? {
                 redraw |= handle_event(&mut app, event::read()?);
             }
         }
+        app.record_profile(Section::Input, timer.elapsed());
         if redraw {
             // Input or resize: force the next frame to be drawn.
             last_signature = None;
@@ -157,7 +193,15 @@ fn run(
     }
     store.save(&app.session());
 
-    Ok(())
+    let context = format!(
+        "{}x{}, {} ms interval, {} fps, animations {}",
+        size.width,
+        size.height,
+        app.interval().as_millis(),
+        (1.0 / app.frame_period().as_secs_f64()).round() as u32,
+        if app.animations() { "on" } else { "off" }
+    );
+    Ok(app.profile_report(&context, started.elapsed()))
 }
 
 /// Applies one terminal event and reports whether it may change the screen.
@@ -198,6 +242,7 @@ mod tests {
             "--no-animation",
             "--theme",
             "2",
+            "--profile",
         ])
         .unwrap();
         let config = cli.into_config();
@@ -205,5 +250,6 @@ mod tests {
         assert_eq!(config.frame_rate, 30);
         assert!(!config.animations);
         assert_eq!(config.theme_index, 2);
+        assert!(config.profile);
     }
 }
