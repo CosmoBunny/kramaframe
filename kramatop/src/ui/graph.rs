@@ -61,6 +61,20 @@ pub fn render_styled(
     style: GraphStyle,
     flipped: bool,
 ) {
+    render_ranged(buf, area, lines, 0.0, max, style, flipped);
+}
+
+/// Like [`render_styled`], but values are mapped from `min..=max` instead of
+/// `0..=max`, so an auto-ranged axis fills the whole plot area.
+pub fn render_ranged(
+    buf: &mut Buffer,
+    area: Rect,
+    lines: &[Line<'_>],
+    min: f32,
+    max: f32,
+    style: GraphStyle,
+    flipped: bool,
+) {
     if area.width == 0 || area.height == 0 || lines.is_empty() {
         return;
     }
@@ -69,16 +83,24 @@ pub fn render_styled(
     } else {
         1.0
     };
+    let min = if min.is_finite() { min.min(max) } else { 0.0 };
     match style {
-        GraphStyle::Braille => render_braille(buf, area, lines, max, flipped),
-        GraphStyle::Eighths => render_levels(buf, area, lines, max, flipped, Levels::Eighths),
-        GraphStyle::Quadrants => render_quadrants(buf, area, lines, max, flipped),
-        GraphStyle::Legacy => render_levels(buf, area, lines, max, flipped, Levels::Legacy),
+        GraphStyle::Braille => render_braille(buf, area, lines, min, max, flipped),
+        GraphStyle::Eighths => render_levels(buf, area, lines, min, max, flipped, Levels::Eighths),
+        GraphStyle::Quadrants => render_quadrants(buf, area, lines, min, max, flipped),
+        GraphStyle::Legacy => render_levels(buf, area, lines, min, max, flipped, Levels::Legacy),
     }
 }
 
 /// The braille path: each cell is a 2x4 dot matrix, filled from the anchor.
-fn render_braille(buf: &mut Buffer, area: Rect, lines: &[Line<'_>], max: f32, flipped: bool) {
+fn render_braille(
+    buf: &mut Buffer,
+    area: Rect,
+    lines: &[Line<'_>],
+    min: f32,
+    max: f32,
+    flipped: bool,
+) {
     let dot_width = area.width as usize * 2;
     let dot_height = area.height as usize * 4;
 
@@ -91,7 +113,7 @@ fn render_braille(buf: &mut Buffer, area: Rect, lines: &[Line<'_>], max: f32, fl
                 let mut line_mask = 0_u8;
                 for (dc, bits) in DOT_BITS.iter().enumerate() {
                     let dot_col = col as usize * 2 + dc;
-                    let filled = filled_rows(line.series, dot_col, dot_width, dot_height, max);
+                    let filled = filled_rows(line.series, dot_col, dot_width, dot_height, min, max);
                     for (r, &bit) in bits.iter().enumerate() {
                         let dot_row = row as usize * 4 + r;
                         let from_anchor = if flipped {
@@ -132,6 +154,7 @@ fn render_levels(
     buf: &mut Buffer,
     area: Rect,
     lines: &[Line<'_>],
+    min: f32,
     max: f32,
     flipped: bool,
     levels: Levels,
@@ -147,7 +170,7 @@ fn render_levels(
             let mut color = None;
             let mut slope = 0.0_f32;
             for line in lines {
-                let fraction = column_fraction(line.series, col as usize, width, max);
+                let fraction = column_fraction(line.series, col as usize, width, min, max);
                 let filled = (fraction * sub_height as f32).ceil() as usize;
                 let cell_level = cell_level(filled, row, area.height, SUBROWS, flipped);
                 if cell_level == 0 {
@@ -155,9 +178,15 @@ fn render_levels(
                 }
                 level = level.max(cell_level);
                 color = Some(blend(line.low, line.color, t));
-                let prev = column_fraction(line.series, col.saturating_sub(1) as usize, width, max);
-                let next =
-                    column_fraction(line.series, (col as usize + 1).min(width - 1), width, max);
+                let prev =
+                    column_fraction(line.series, col.saturating_sub(1) as usize, width, min, max);
+                let next = column_fraction(
+                    line.series,
+                    (col as usize + 1).min(width - 1),
+                    width,
+                    min,
+                    max,
+                );
                 slope = next - prev;
             }
             let Some(color) = color else {
@@ -174,7 +203,14 @@ fn render_levels(
 
 /// Quadrant path: each cell is a 2x2 subcell matrix sampled from two dot
 /// columns, mapped onto the block quadrant glyphs.
-fn render_quadrants(buf: &mut Buffer, area: Rect, lines: &[Line<'_>], max: f32, flipped: bool) {
+fn render_quadrants(
+    buf: &mut Buffer,
+    area: Rect,
+    lines: &[Line<'_>],
+    min: f32,
+    max: f32,
+    flipped: bool,
+) {
     let sub_width = area.width as usize * 2;
     let sub_height = area.height as usize * 2;
 
@@ -187,7 +223,7 @@ fn render_quadrants(buf: &mut Buffer, area: Rect, lines: &[Line<'_>], max: f32, 
                 let mut line_mask = 0_u8;
                 for dc in 0..2 {
                     let sub_col = col as usize * 2 + dc;
-                    let fraction = column_fraction(line.series, sub_col, sub_width, max);
+                    let fraction = column_fraction(line.series, sub_col, sub_width, min, max);
                     let filled = (fraction * sub_height as f32).ceil() as usize;
                     let (top, bottom) = if flipped {
                         (row as usize * 2, row as usize * 2 + 1)
@@ -338,15 +374,23 @@ fn filled_rows(
     dot_col: usize,
     dot_width: usize,
     dot_height: usize,
+    min: f32,
     max: f32,
 ) -> usize {
-    let value = column_fraction(series, dot_col, dot_width, max);
+    let value = column_fraction(series, dot_col, dot_width, min, max);
     (value * dot_height as f32).ceil() as usize
 }
 
 /// Normalized (`0..=1`) sample value for one column, with NaNs treated as 0.
-fn column_fraction(series: &Series, col: usize, width: usize, max: f32) -> f32 {
-    let value = column_value(series, col, width) / max;
+fn column_fraction(series: &Series, col: usize, width: usize, min: f32, max: f32) -> f32 {
+    let raw = column_value(series, col, width);
+    let value = if max > min {
+        (raw - min) / (max - min)
+    } else if max > 0.0 {
+        raw / max
+    } else {
+        0.0
+    };
     if value.is_finite() {
         value.clamp(0.0, 1.0)
     } else {
@@ -423,6 +467,42 @@ mod tests {
 
     fn is_blank(cell: &ratatui::buffer::Cell) -> bool {
         cell.symbol() == " "
+    }
+
+    #[test]
+    fn ranged_rendering_maps_both_bounds() {
+        let series = series(&[7.5, 7.5, 7.5, 7.5]);
+        let lines = [line(&series, Color::Red)];
+        let area = Rect::new(0, 0, 4, 4);
+        let mut zero_based = buffer(4, 4);
+        render_styled(
+            &mut zero_based,
+            area,
+            &lines,
+            10.0,
+            GraphStyle::Eighths,
+            false,
+        );
+        let mut ranged = buffer(4, 4);
+        render_ranged(
+            &mut ranged,
+            area,
+            &lines,
+            5.0,
+            10.0,
+            GraphStyle::Eighths,
+            false,
+        );
+
+        let filled = |buf: &Buffer| {
+            (0..4)
+                .flat_map(|y| (0..4).map(move |x| (x, y)))
+                .filter(|(x, y)| !is_blank(&buf[(*x, *y)]))
+                .count()
+        };
+        // 7.5 is 75% of 0..10 but only 50% of 5..10.
+        assert!(filled(&ranged) < filled(&zero_based));
+        assert!(filled(&ranged) > 0);
     }
 
     #[test]

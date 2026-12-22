@@ -386,7 +386,7 @@ impl App {
             && !self.menu_open
             && !self.show_help
             && let Some(label) = self.action_label(self.focused)
-            && label.chars().next() == Some(ch)
+            && label.starts_with(ch)
         {
             let panel = self.focused;
             self.trigger_action(panel);

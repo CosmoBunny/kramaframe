@@ -76,6 +76,11 @@ CPU, RAM/swap/cache and GPU bars ease from the previous sample to the new one
 over one refresh interval, so their transition speed follows `-`/`+`
 (100 ms to 5 s). Blocks use eighth-step glyphs (`█▉▊▋▌▍▎▏`) for smooth fills,
 and labels are eased from the same values so numbers and bars stay in sync.
+Graph panels auto-range from the retained history: the left axis shows the
+usage or rate scale (always from `0`), the right axis the secondary scale
+(temperature, cached memory or peak rate) between its observed minimum and
+maximum. Ranges are recomputed once per sample, never per frame.
+
 Memory sizes and network rates use aligned `K`/`M`/`G`/`T` columns
 (`43.4    K`, `222.4   M`) instead of `KiB`/`MiB` suffixes.
 
@@ -106,7 +111,7 @@ kramatop/
 │   ├── bars.rs          # eased bar values driven by the refresh interval
 │   ├── config.rs        # runtime options and session persistence
 │   ├── fmt.rs           # allocation-free label formatting
-│   ├── history.rs       # ring buffers feeding the graphs
+│   ├── history.rs       # ring buffers and cached axis ranges
 │   ├── layout.rs        # panel set and modes
 │   │   └── tree.rs      # dynamic tiling tree: splits, ratios, swaps, session encoding
 │   ├── theme.rs         # color themes and fading

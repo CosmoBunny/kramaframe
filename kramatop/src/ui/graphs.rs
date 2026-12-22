@@ -13,17 +13,21 @@ use ratatui::style::{Color, Style};
 
 use crate::app::App;
 use crate::fmt::SmallStr;
-use crate::history::{History, Series};
+use crate::history::{History, NET_FLOOR, Series};
 use crate::layout::Panel;
 use crate::theme::{Theme, blend};
 use crate::ui::frame;
 use crate::ui::graph::{self, Line};
+use crate::ui::memory::human_bytes;
 
 /// Most per-core lines drawn in the CPU graph.
 const MAX_CORES: usize = 8;
 
-/// Lowest network scale, so an idle link does not turn noise into mountains.
-const NET_FLOOR: f32 = 1024.0;
+/// Bytes in one gibibyte, for cached-memory axis labels.
+const GIB: f32 = 1024.0 * 1024.0 * 1024.0;
+
+/// A label stored without allocating.
+type Label = SmallStr<24>;
 
 /// Which history a graph panel shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,15 +80,39 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme, kind: GraphKi
 
     let history = app.history();
     let style = app.graph_style();
+    let snapshot = app.snapshot();
 
     match kind {
         GraphKind::Cpu => {
             // Upper half: total + per-core usage. Lower half: package temp.
-            let show_temp = history.cpu_temp.max() > 0.0 && inner.height >= 5;
-            let (top, bottom) = if show_temp {
-                halves(inner)
+            let cpu_range = history.cpu_range();
+            let temp_range = history.temp_range();
+            let show_temp = temp_range.max > 0.0 && inner.height >= 5;
+
+            let left_top = percent_label(cpu_range.max);
+            let (right_top, right_bottom) = if show_temp {
+                (celsius_label(temp_range.max), celsius_label(temp_range.min))
             } else {
-                (inner, Rect::default())
+                (Label::new(), Label::new())
+            };
+            let plot = draw_axes(
+                buf,
+                inner,
+                [
+                    left_top.as_str(),
+                    "0%",
+                    right_top.as_str(),
+                    right_bottom.as_str(),
+                ],
+                theme.accent,
+                theme.secondary,
+                theme.dim,
+            );
+
+            let (top, bottom) = if show_temp {
+                halves(plot)
+            } else {
+                (plot, Rect::default())
             };
 
             let tints = core_tints(theme, history.cores.len());
@@ -93,42 +121,93 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme, kind: GraphKi
             for (core, tint) in history.cores.iter().take(MAX_CORES).zip(tints) {
                 lines.push(line(core, tint, theme));
             }
-            graph::render_styled(buf, top, &lines, 1.0, style, false);
+            graph::render_ranged(
+                buf,
+                top,
+                &lines,
+                cpu_range.min / 100.0,
+                (cpu_range.max / 100.0).max(0.01),
+                style,
+                false,
+            );
 
-            if show_temp {
+            if show_temp && bottom.height > 0 {
                 let temp = [line(&history.cpu_temp, theme.secondary, theme)];
-                graph::render_styled(buf, bottom, &temp, 1.0, style, true);
+                graph::render_ranged(
+                    buf,
+                    bottom,
+                    &temp,
+                    temp_range.min / 100.0,
+                    (temp_range.max / 100.0).max(0.01),
+                    style,
+                    true,
+                );
             }
 
             let mut label = SmallStr::<32>::new();
             let _ = write!(label, "total {:.0}%", last(&history.cpu) * 100.0);
-            if let Some(temp) = app.snapshot().cpu.temp_c {
+            if let Some(temp) = snapshot.cpu.temp_c {
                 let _ = write!(label, "  {temp:.0}°C");
             }
-            draw_label(buf, inner, label.as_str(), theme.accent);
+            draw_label(buf, plot, label.as_str(), theme.accent);
         }
         GraphKind::Ram => {
             // Upper half: used RAM. Lower half: page cache.
-            let (top, bottom) = if inner.height >= 5 {
-                halves(inner)
+            let ram_range = history.ram_range();
+            let cached_range = history.cached_range();
+            let show_cached = inner.height >= 5;
+
+            let left_top = percent_label(ram_range.max);
+            let (right_top, right_bottom) = if show_cached {
+                (gib_label(cached_range.max), gib_label(cached_range.min))
             } else {
-                (inner, Rect::default())
+                (Label::new(), Label::new())
+            };
+            let plot = draw_axes(
+                buf,
+                inner,
+                [
+                    left_top.as_str(),
+                    "0%",
+                    right_top.as_str(),
+                    right_bottom.as_str(),
+                ],
+                theme.accent,
+                theme.secondary,
+                theme.dim,
+            );
+
+            let (top, bottom) = if show_cached {
+                halves(plot)
+            } else {
+                (plot, Rect::default())
             };
 
-            graph::render_styled(
+            graph::render_ranged(
                 buf,
                 top,
                 &[line(&history.ram, theme.accent, theme)],
-                1.0,
+                ram_range.min / 100.0,
+                (ram_range.max / 100.0).max(0.01),
                 style,
                 false,
             );
             if bottom.height > 0 {
-                graph::render_styled(
+                let total_gib = history.ram_total() as f32 / GIB;
+                let (cached_min, cached_max) = if total_gib > 0.0 {
+                    (
+                        (cached_range.min / total_gib).clamp(0.0, 1.0),
+                        (cached_range.max / total_gib).clamp(0.01, 1.0),
+                    )
+                } else {
+                    (0.0, 1.0)
+                };
+                graph::render_ranged(
                     buf,
                     bottom,
                     &[line(&history.ram_cached, theme.secondary, theme)],
-                    1.0,
+                    cached_min,
+                    cached_max,
                     style,
                     true,
                 );
@@ -141,14 +220,49 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme, kind: GraphKi
                 last(&history.ram) * 100.0,
                 last(&history.ram_cached) * 100.0
             );
-            draw_label(buf, inner, label.as_str(), theme.accent);
+            draw_label(buf, plot, label.as_str(), theme.accent);
         }
         GraphKind::Net => {
-            let lines = [
-                line(&history.net_rx, theme.accent, theme),
-                line(&history.net_tx, theme.secondary, theme),
-            ];
-            graph::render_styled(buf, inner, &lines, net_scale(history), style, false);
+            let net_range = history.net_range();
+            let peak = history.net_rx.max().max(history.net_tx.max());
+            let left_top = rate_label(net_range.max);
+            let right_top = rate_label(peak);
+            let right_bottom = rate_label(0.0);
+            let plot = draw_axes(
+                buf,
+                inner,
+                [
+                    left_top.as_str(),
+                    "0 B/s",
+                    right_top.as_str(),
+                    right_bottom.as_str(),
+                ],
+                theme.accent,
+                theme.secondary,
+                theme.dim,
+            );
+
+            // Upper half: received. Lower half: transmitted.
+            let (top, bottom) = halves(plot);
+            let scale = net_scale(history);
+            graph::render_styled(
+                buf,
+                top,
+                &[line(&history.net_rx, theme.accent, theme)],
+                scale,
+                style,
+                false,
+            );
+            if bottom.height > 0 {
+                graph::render_styled(
+                    buf,
+                    bottom,
+                    &[line(&history.net_tx, theme.secondary, theme)],
+                    scale,
+                    style,
+                    true,
+                );
+            }
 
             let mut label = SmallStr::<48>::new();
             let _ = write!(
@@ -157,22 +271,48 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme, kind: GraphKi
                 human_rate(last(&history.net_rx)),
                 human_rate(last(&history.net_tx))
             );
-            draw_label(buf, inner, label.as_str(), theme.accent);
+            draw_label(buf, plot, label.as_str(), theme.accent);
         }
         GraphKind::Gpu => {
-            if app.snapshot().gpu.available {
-                graph::render_styled(
+            if snapshot.gpu.available {
+                let gpu_range = history.gpu_range();
+                let left_top = percent_label(gpu_range.max);
+                let mut right_top = Label::new();
+                let mut right_bottom = Label::new();
+                if let Some(temp) = snapshot.gpu.temp_c {
+                    let _ = write!(right_top, "{temp}℃");
+                }
+                if let Some(used) = snapshot.gpu.vram_used {
+                    let vram = bytes_label(used);
+                    let _ = write!(right_bottom, "{}", vram.as_str());
+                }
+                let plot = draw_axes(
                     buf,
                     inner,
+                    [
+                        left_top.as_str(),
+                        "0%",
+                        right_top.as_str(),
+                        right_bottom.as_str(),
+                    ],
+                    theme.accent,
+                    theme.secondary,
+                    theme.dim,
+                );
+
+                graph::render_ranged(
+                    buf,
+                    plot,
                     &[line(&history.gpu, theme.accent, theme)],
-                    1.0,
+                    gpu_range.min / 100.0,
+                    (gpu_range.max / 100.0).max(0.01),
                     style,
                     false,
                 );
 
                 let mut label = SmallStr::<16>::new();
                 let _ = write!(label, "{:.0}%", last(&history.gpu) * 100.0);
-                draw_label(buf, inner, label.as_str(), theme.accent);
+                draw_label(buf, plot, label.as_str(), theme.accent);
             } else {
                 draw_message(buf, inner, "GPU unavailable", theme.dim);
             }
@@ -196,6 +336,140 @@ fn halves(area: Rect) -> (Rect, Rect) {
     )
 }
 
+/// How an area is split between axis gutters and the plot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Axes {
+    left: Rect,
+    right: Rect,
+    plot: Rect,
+}
+
+/// Reserves a left and right gutter, falling back to the whole area when
+/// there is no room left for a plot.
+fn layout_axes(area: Rect, left_width: u16, right_width: u16) -> Axes {
+    let left = left_width.min(area.width);
+    let right = right_width.min(area.width.saturating_sub(left));
+    let plot_width = area.width.saturating_sub(left).saturating_sub(right);
+    if area.height < 2 || plot_width == 0 {
+        return Axes {
+            left: Rect::default(),
+            right: Rect::default(),
+            plot: area,
+        };
+    }
+    Axes {
+        left: Rect {
+            width: left,
+            ..area
+        },
+        right: Rect {
+            x: area.right() - right,
+            width: right,
+            ..area
+        },
+        plot: Rect {
+            x: area.x + left,
+            width: plot_width,
+            ..area
+        },
+    }
+}
+
+/// Draws the four axis labels and returns the remaining plot area.
+///
+/// Labels are ordered left top, left bottom, right top, right bottom.
+fn draw_axes(
+    buf: &mut Buffer,
+    area: Rect,
+    labels: [&str; 4],
+    left_color: Color,
+    right_color: Color,
+    dim: Color,
+) -> Rect {
+    let left_width = text_width(labels[0]).max(text_width(labels[1]));
+    let right_width = text_width(labels[2]).max(text_width(labels[3]));
+    let axes = layout_axes(area, left_width, right_width);
+
+    if axes.left.width > 0 && axes.left.height > 0 {
+        draw_axis_text(buf, axes.left, 0, labels[0], left_color, false);
+        draw_axis_text(buf, axes.left, axes.left.height - 1, labels[1], dim, false);
+    }
+    if axes.right.width > 0 && axes.right.height > 0 {
+        draw_axis_text(buf, axes.right, 0, labels[2], right_color, true);
+        draw_axis_text(buf, axes.right, axes.right.height - 1, labels[3], dim, true);
+    }
+    axes.plot
+}
+
+/// Character width of `text`, saturating at the `u16` limit.
+fn text_width(text: &str) -> u16 {
+    text.chars().count().min(u16::MAX as usize) as u16
+}
+
+/// Writes one axis label on `row` of `gutter`, clipped to its width.
+fn draw_axis_text(
+    buf: &mut Buffer,
+    gutter: Rect,
+    row: u16,
+    text: &str,
+    color: Color,
+    align_right: bool,
+) {
+    if gutter.width == 0 || gutter.height == 0 || row >= gutter.height || text.is_empty() {
+        return;
+    }
+    let text = clip(text, gutter.width);
+    let width = text_width(text);
+    let x = if align_right {
+        gutter.right().saturating_sub(width)
+    } else {
+        gutter.x
+    };
+    buf.set_string(x, gutter.y + row, text, Style::default().fg(color));
+}
+
+fn sanitize(value: f32) -> f32 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+fn percent_label(value: f32) -> Label {
+    let mut label = Label::new();
+    let _ = write!(label, "{:.0}%", sanitize(value));
+    label
+}
+
+fn celsius_label(value: f32) -> Label {
+    let mut label = Label::new();
+    let _ = write!(label, "{:.0}℃", sanitize(value));
+    label
+}
+
+fn rate_label(value: f32) -> Label {
+    let mut label = Label::new();
+    let _ = write!(label, "{}", human_rate(value));
+    label
+}
+
+/// Compact human byte label, reusing [`human_bytes`] and dropping its column
+/// padding: `1024` -> `1.0K`.
+fn bytes_label(bytes: u64) -> Label {
+    let full = human_bytes(bytes);
+    let mut label = Label::new();
+    for part in full.split_whitespace() {
+        let _ = write!(label, "{part}");
+    }
+    label
+}
+
+fn gib_label(gib: f32) -> Label {
+    let bytes = (gib.max(0.0) as f64 * GIB as f64).min(u64::MAX as f64) as u64;
+    bytes_label(bytes)
+}
+
 /// A graph line whose fill fades from a dim baseline up to `color`.
 fn line<'a>(series: &'a Series, color: Color, theme: &Theme) -> Line<'a> {
     Line {
@@ -213,11 +487,7 @@ fn last(series: &Series) -> f32 {
 /// Scale for the network graph: the busiest of both directions, but never
 /// below [`NET_FLOOR`] so idle jitter stays flat.
 fn net_scale(history: &History) -> f32 {
-    history
-        .net_rx
-        .max()
-        .max(history.net_tx.max())
-        .max(NET_FLOOR)
+    history.net_range().max.max(NET_FLOOR)
 }
 
 /// Muted colours for per-core lines, cycling between accent and secondary.
@@ -296,7 +566,9 @@ mod tests {
     use ratatui::backend::TestBackend;
 
     use crate::config::{Config, GraphStyle};
-    use crate::metrics::{CpuSnapshot, Metrics, NetworkSnapshot, SystemSnapshot};
+    use crate::metrics::{
+        CpuSnapshot, GpuSnapshot, MemorySnapshot, Metrics, NetworkSnapshot, SystemSnapshot,
+    };
 
     struct FixedMetrics(SystemSnapshot);
 
@@ -329,6 +601,28 @@ mod tests {
         let (top, bottom) = halves(Rect::new(0, 0, 10, 9));
         assert_eq!(top.height + bottom.height, 9);
         assert_eq!(top.y + top.height, bottom.y);
+    }
+
+    #[test]
+    fn axes_reserve_gutters_and_leave_a_plot() {
+        let axes = layout_axes(Rect::new(2, 3, 20, 6), 4, 5);
+        assert_eq!(axes.left, Rect::new(2, 3, 4, 6));
+        assert_eq!(axes.right, Rect::new(17, 3, 5, 6));
+        assert_eq!(axes.plot, Rect::new(6, 3, 11, 6));
+        assert_eq!(axes.left.width + axes.plot.width + axes.right.width, 20);
+    }
+
+    #[test]
+    fn axes_fall_back_when_the_area_is_too_small() {
+        let narrow = layout_axes(Rect::new(0, 0, 3, 4), 4, 5);
+        assert_eq!(narrow.plot, Rect::new(0, 0, 3, 4));
+        assert_eq!(narrow.left, Rect::default());
+        assert_eq!(narrow.right, Rect::default());
+
+        // One row cannot carry both a top and a bottom label.
+        let flat = layout_axes(Rect::new(0, 0, 20, 1), 4, 5);
+        assert_eq!(flat.plot, Rect::new(0, 0, 20, 1));
+        assert_eq!(flat.left, Rect::default());
     }
 
     #[test]
@@ -396,6 +690,57 @@ mod tests {
         assert!(text.contains("CPU GRAPH"));
         assert!(text.contains("total 50%"));
         assert!(text.contains("65°C"));
+    }
+
+    #[test]
+    fn each_graph_renders_axis_labels() {
+        let mib = 1024 * 1024;
+        let gib = 1024 * mib;
+        let snapshot = SystemSnapshot {
+            cpu: CpuSnapshot {
+                total: 0.5,
+                cores: vec![0.5],
+                frequency_mhz: 0,
+                temp_c: Some(60.0),
+            },
+            memory: MemorySnapshot {
+                total: 8 * gib,
+                used: 4 * gib,
+                cached: 2 * gib,
+                swap_total: 2 * gib,
+                swap_used: gib,
+            },
+            net: NetworkSnapshot {
+                rx_rate: 2048.0,
+                tx_rate: 512.0,
+                ..NetworkSnapshot::default()
+            },
+            gpu: GpuSnapshot {
+                available: true,
+                usage: Some(0.5),
+                temp_c: Some(55),
+                vram_used: Some(gib),
+                vram_total: Some(4 * gib),
+                ..GpuSnapshot::default()
+            },
+            ..SystemSnapshot::default()
+        };
+        let app = app(snapshot);
+
+        let cpu = render_to_string(&app, 40, 14, GraphKind::Cpu);
+        assert!(cpu.contains('%'), "cpu axis missing:\n{cpu}");
+        assert!(cpu.contains('℃'), "temp axis missing:\n{cpu}");
+
+        let ram = render_to_string(&app, 40, 14, GraphKind::Ram);
+        assert!(ram.contains('%'), "ram axis missing:\n{ram}");
+        assert!(ram.contains('G'), "cached axis missing:\n{ram}");
+
+        let net = render_to_string(&app, 40, 14, GraphKind::Net);
+        assert!(net.contains("/s"), "net axis missing:\n{net}");
+
+        let gpu = render_to_string(&app, 40, 14, GraphKind::Gpu);
+        assert!(gpu.contains('%'), "gpu axis missing:\n{gpu}");
+        assert!(gpu.contains('℃'), "gpu temp axis missing:\n{gpu}");
     }
 
     #[test]

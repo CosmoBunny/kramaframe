@@ -53,6 +53,16 @@ impl Series {
             .fold(0.0_f32, f32::max)
     }
 
+    /// Smallest retained value, or `0.0` when empty.
+    pub fn min(&self) -> f32 {
+        if self.len == 0 {
+            return 0.0;
+        }
+        (0..self.len)
+            .filter_map(|i| self.get(i))
+            .fold(f32::INFINITY, f32::min)
+    }
+
     /// Value at `fraction` (`0..=1`) through the retained window, for graphs
     /// that draw fewer columns than there are samples.
     pub fn at_fraction(&self, fraction: f32) -> f32 {
@@ -70,6 +80,136 @@ impl Default for Series {
     }
 }
 
+/// Lowest network scale, so an idle link does not turn noise into mountains.
+pub const NET_FLOOR: f32 = 1024.0;
+
+/// Bytes in one gibibyte, for the cached-memory axis.
+const GIB: f32 = 1024.0 * 1024.0 * 1024.0;
+
+/// Smallest span of a percentage axis.
+const MIN_PERCENT_SPAN: f32 = 10.0;
+
+/// A display range for one graph axis.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Range {
+    pub min: f32,
+    pub max: f32,
+}
+
+impl Range {
+    /// A sane fallback before any sample was recorded.
+    pub const ZERO: Self = Self { min: 0.0, max: 1.0 };
+
+    /// A range anchored at zero, for usage axes.
+    pub fn from_zero(peak: f32, min_span: f32) -> Self {
+        let peak = finite_nonneg(peak);
+        let min_span = if min_span.is_finite() && min_span > 0.0 {
+            min_span
+        } else {
+            1.0
+        };
+        let target = (peak * 1.05).max(min_span);
+        Self {
+            min: 0.0,
+            max: nice_ceil(target),
+        }
+    }
+
+    /// A range around observed values, padded on both ends.
+    pub fn around(min: f32, max: f32, min_span: f32) -> Self {
+        let (mut lo, mut hi) = (finite(min), finite(max));
+        if hi < lo {
+            core::mem::swap(&mut lo, &mut hi);
+        }
+        let min_span = if min_span.is_finite() && min_span > 0.0 {
+            min_span
+        } else {
+            1.0
+        };
+        if hi - lo < min_span {
+            let center = (lo + hi) / 2.0;
+            lo = center - min_span / 2.0;
+            hi = center + min_span / 2.0;
+        }
+        let pad = (hi - lo) * 0.05;
+        lo -= pad;
+        hi += pad;
+        let step = nice_step((hi - lo).max(f32::MIN_POSITIVE));
+        let min = (lo / step).floor() * step;
+        let max = (hi / step).ceil() * step;
+        if max > min {
+            Self { min, max }
+        } else {
+            Self {
+                min,
+                max: min + step,
+            }
+        }
+    }
+
+    /// Keeps both ends inside `lo..=hi`.
+    pub fn clamp(self, lo: f32, hi: f32) -> Self {
+        let min = self.min.clamp(lo, hi);
+        let max = self.max.clamp(lo, hi);
+        if max > min {
+            Self { min, max }
+        } else {
+            Self {
+                min,
+                max: (min + 1.0).min(hi).max(min),
+            }
+        }
+    }
+}
+
+fn finite(value: f32) -> f32 {
+    if value.is_finite() { value } else { 0.0 }
+}
+
+fn finite_nonneg(value: f32) -> f32 {
+    finite(value).max(0.0)
+}
+
+/// A "nice" step near `span / 5`, from the `1, 2, 2.5, 5, 10` family.
+fn nice_step(span: f32) -> f32 {
+    if span <= 0.0 || !span.is_finite() {
+        return 1.0;
+    }
+    let rough = span / 5.0;
+    let base = 10f32.powf(rough.log10().floor());
+    let norm = rough / base;
+    let mult = if norm <= 1.0 {
+        1.0
+    } else if norm <= 2.0 {
+        2.0
+    } else if norm <= 2.5 {
+        2.5
+    } else if norm <= 5.0 {
+        5.0
+    } else {
+        10.0
+    };
+    let step = mult * base;
+    if step > 0.0 && step.is_finite() {
+        step
+    } else {
+        1.0
+    }
+}
+
+/// Rounds `value` up to a multiple of its nice step.
+fn nice_ceil(value: f32) -> f32 {
+    if value <= 0.0 || !value.is_finite() {
+        return 0.0;
+    }
+    let step = nice_step(value);
+    (value / step).ceil() * step
+}
+
+fn percent_range(series: &Series) -> Range {
+    Range::from_zero(series.max() * 100.0, MIN_PERCENT_SPAN).clamp(0.0, 100.0)
+}
+
 /// Every series the graphs draw.
 pub struct History {
     pub cpu: Series,
@@ -84,6 +224,15 @@ pub struct History {
     pub net_rx: Series,
     pub net_tx: Series,
     pub gpu: Series,
+    /// Total memory, needed to turn the cached ratio into a gibibyte range.
+    ram_total: u64,
+    // Axis ranges are recomputed once per push, never per frame.
+    range_cpu: Range,
+    range_temp: Range,
+    range_ram: Range,
+    range_cached: Range,
+    range_net: Range,
+    range_gpu: Range,
     /// Incremented on every push, so the renderer can tell when the graphs
     /// have new data even if the quantized snapshot values did not change.
     generation: u64,
@@ -101,6 +250,13 @@ impl History {
             net_rx: Series::default(),
             net_tx: Series::default(),
             gpu: Series::default(),
+            ram_total: 0,
+            range_cpu: Range::ZERO,
+            range_temp: Range::ZERO,
+            range_ram: Range::ZERO,
+            range_cached: Range::ZERO,
+            range_net: Range::ZERO,
+            range_gpu: Range::ZERO,
             generation: 0,
         }
     }
@@ -124,13 +280,76 @@ impl History {
         }
 
         let memory = snapshot.memory;
+        self.ram_total = memory.total;
         self.ram.push(ratio(memory.used, memory.total));
         self.ram_cached.push(ratio(memory.cached, memory.total));
         self.swap.push(ratio(memory.swap_used, memory.swap_total));
         self.net_rx.push(snapshot.net.rx_rate);
         self.net_tx.push(snapshot.net.tx_rate);
         self.gpu.push(snapshot.gpu.usage.unwrap_or(0.0));
+        self.recompute_ranges();
         self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// Recomputes every cached axis range from the current series contents.
+    ///
+    /// Called from [`push`](Self::push) only, so rendering never scans the
+    /// ring buffers to find an axis bound.
+    fn recompute_ranges(&mut self) {
+        self.range_cpu = percent_range(&self.cpu);
+        self.range_ram = percent_range(&self.ram);
+        self.range_gpu = percent_range(&self.gpu);
+
+        let temp = Range::around(
+            self.cpu_temp.min() * 100.0,
+            self.cpu_temp.max() * 100.0,
+            5.0,
+        )
+        .clamp(0.0, 100.0);
+        self.range_temp = temp;
+
+        let total_gib = self.ram_total as f32 / GIB;
+        let cached_min = self.ram_cached.min() * total_gib;
+        let cached_max = self.ram_cached.max() * total_gib;
+        let cached_span = (cached_max * 0.1).max(0.5);
+        self.range_cached = Range::around(cached_min, cached_max, cached_span).clamp(0.0, f32::MAX);
+
+        self.range_net = Range {
+            min: 0.0,
+            max: self.net_rx.max().max(self.net_tx.max()).max(NET_FLOOR),
+        };
+    }
+
+    pub fn cpu_range(&self) -> Range {
+        self.range_cpu
+    }
+
+    /// Package temperature range in degrees Celsius.
+    pub fn temp_range(&self) -> Range {
+        self.range_temp
+    }
+
+    pub fn ram_range(&self) -> Range {
+        self.range_ram
+    }
+
+    /// Page-cache range in gibibytes.
+    pub fn cached_range(&self) -> Range {
+        self.range_cached
+    }
+
+    /// Network range in bytes per second.
+    pub fn net_range(&self) -> Range {
+        self.range_net
+    }
+
+    pub fn gpu_range(&self) -> Range {
+        self.range_gpu
+    }
+
+    /// Total memory in bytes, for converting cached fractions to gibibytes.
+    pub fn ram_total(&self) -> u64 {
+        self.ram_total
     }
 
     pub fn generation(&self) -> u64 {
@@ -206,5 +425,100 @@ mod tests {
         assert_eq!(history.cores[1].get(0), Some(0.8));
         assert_eq!(history.ram.get(0), Some(0.25));
         assert_eq!(history.swap.get(0), Some(0.5));
+    }
+
+    #[test]
+    fn series_min_and_max() {
+        let mut series = Series::with_capacity(4);
+        assert_eq!(series.min(), 0.0);
+        assert_eq!(series.max(), 0.0);
+        for value in [0.5, 0.1, 0.9] {
+            series.push(value);
+        }
+        assert_eq!(series.min(), 0.1);
+        assert_eq!(series.max(), 0.9);
+    }
+
+    #[test]
+    fn zero_anchored_range_pads_and_rounds() {
+        let range = Range::from_zero(50.0, 10.0);
+        assert_eq!(range.min, 0.0);
+        // 5% padding plus nice rounding leaves headroom above the peak.
+        assert!(range.max > 50.0);
+        assert!(range.max >= 52.5);
+    }
+
+    #[test]
+    fn nice_rounding_uses_decimal_steps() {
+        assert_eq!(nice_step(50.0), 10.0);
+        assert_eq!(nice_ceil(52.5), 60.0);
+        assert_eq!(nice_step(5.0), 1.0);
+        assert_eq!(nice_ceil(5.0), 5.0);
+        // Degenerate spans still produce a usable positive step.
+        assert!(nice_step(0.0) > 0.0);
+        assert!(nice_step(f32::NAN) > 0.0);
+    }
+
+    #[test]
+    fn range_around_keeps_a_minimum_span() {
+        let flat = Range::around(20.0, 20.0, 5.0);
+        assert!(flat.max - flat.min >= 5.0);
+        assert!(flat.min <= 20.0 && flat.max >= 20.0);
+
+        let observed = Range::around(35.0, 57.0, 5.0);
+        assert!(observed.min <= 35.0);
+        assert!(observed.max >= 57.0);
+    }
+
+    #[test]
+    fn percent_ranges_clamp_to_a_hundred() {
+        let range = Range::from_zero(100.0, 10.0).clamp(0.0, 100.0);
+        assert_eq!(range.min, 0.0);
+        assert_eq!(range.max, 100.0);
+        assert!(range.max <= 100.0);
+    }
+
+    #[test]
+    fn history_ranges_are_cached_on_push() {
+        let gib = 1024_u64 * 1024 * 1024;
+        let snapshot = SystemSnapshot {
+            cpu: crate::metrics::CpuSnapshot {
+                total: 0.5,
+                cores: vec![0.5],
+                frequency_mhz: 0,
+                temp_c: Some(50.0),
+            },
+            memory: crate::metrics::MemorySnapshot {
+                total: 16 * gib,
+                used: 8 * gib,
+                cached: 4 * gib,
+                swap_total: 2 * gib,
+                swap_used: gib,
+            },
+            net: crate::metrics::NetworkSnapshot {
+                rx_rate: 2048.0,
+                tx_rate: 512.0,
+                ..crate::metrics::NetworkSnapshot::default()
+            },
+            gpu: crate::metrics::GpuSnapshot {
+                usage: Some(0.4),
+                ..crate::metrics::GpuSnapshot::default()
+            },
+            ..SystemSnapshot::default()
+        };
+        let mut history = History::new();
+        history.push(&snapshot);
+
+        assert_eq!(history.cpu_range().min, 0.0);
+        assert!(history.cpu_range().max >= 50.0);
+        assert!(history.cpu_range().max <= 100.0);
+        assert!(history.temp_range().min <= 50.0);
+        assert!(history.temp_range().max >= 50.0);
+        assert!(history.ram_range().max >= 50.0);
+        // 4 GiB cached out of 16 GiB lands inside the cached axis.
+        let cached = history.cached_range();
+        assert!(cached.min <= 4.0 && cached.max >= 4.0);
+        assert!(history.net_range().max >= 2048.0);
+        assert!(history.gpu_range().max >= 40.0);
     }
 }
