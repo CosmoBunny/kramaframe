@@ -48,7 +48,7 @@ cargo build --release -p kramatop
 | `t` | Cycle theme. |
 | `g` | Run the focused panel's action (the shortcut letter shown on its button). |
 | `G` | Cycle graph style (braille, eighths, quadrants, legacy). |
-| `f` | On the focused CPU graph, swap the lower half between package temperature and clock speed. |
+| `f` | On the focused CPU graph, swap the upper graph between CPU usage and clock speed. |
 | `Alt`+arrows | Move focus to the nearest panel in that direction. |
 | `Alt+O` | Rotate the focused panel's split when both sides are nearly equal in area. |
 | `Shift`+arrows | Move the named border one cell; if it is pinned, the opposite shared border moves instead. |
@@ -97,11 +97,12 @@ is too short for one row per thread the box compacts sideways: threads fill
 columns top to bottom (four become 2x2 with two body rows, or 4x1 with one;
 six become 3x2), and the box reserves the full width of those columns (falling
 back to the corner value if the graph would get too narrow). The axis
-maximum and current total CPU percentage sit on the box's top border, and the
-observed temperature (or clock) range on its bottom border. The bottom border
-of the panel itself shows the short CPU model and clock speed
+maximum and current total CPU percentage (or frequency in `freq` view) sit on
+the box's top border, and the observed temperature range on its bottom border.
+The bottom border of the panel itself shows the short CPU model and clock speed
 (`[i5-4210U @ 2.70 GHz]`) on the left and `[freq]` / `[detail]` buttons on the
-right; `f` swaps the lower graph between temperature and clock speed.
+right; `f` swaps the upper graph between CPU usage and clock speed while the
+lower temperature graph stays in place.
 
 Memory sizes and network rates use `K`/`M`/`G`/`T` units instead of
 `KiB`/`MiB` suffixes. Summary labels keep aligned columns (`43.4    K`) while

@@ -227,14 +227,13 @@ fn render_content(
 ) {
     match kind {
         GraphKind::Cpu => {
-            // Upper half: total + per-core usage. Lower half: package temp
-            // (or clock speed while the `freq` button is active).
+            // Upper half: total + per-core usage (or clock speed while the
+            // `freq` button is active). Lower half: package temperature.
             let cpu_range = history.cpu_range();
             let temp_range = history.temp_range();
             let freq_range = history.freq_range();
+            let use_freq = freq_view && freq_range.max > 0.0;
             let show_temp = temp_range.max > 0.0 && inner.height >= 5;
-            let show_freq = freq_view && freq_range.max > 0.0 && inner.height >= 5;
-            let show_lower = show_temp || show_freq;
 
             // A per-thread box on the right; the graph keeps the rest.
             let threads = thread_layout(inner, history.cores.len());
@@ -243,7 +242,13 @@ fn render_content(
                 // leaving the full width for the waveform.
                 threads.graph
             } else {
-                let left_top = percent_label(cpu_range.max);
+                let left_top = if use_freq {
+                    let mut label = Label::new();
+                    let _ = write!(label, "{:.0}MHz", freq_range.max);
+                    label
+                } else {
+                    percent_label(cpu_range.max)
+                };
                 draw_axes(
                     buf,
                     threads.graph,
@@ -254,62 +259,62 @@ fn render_content(
                 )
             };
 
-            let (top, bottom) = if show_lower {
+            let (top, bottom) = if show_temp {
                 halves(plot)
             } else {
                 (plot, Rect::default())
             };
 
-            let total_columns = cell_columns(&history.cpu, top, style);
-            let core_columns: Vec<Vec<f32>> = history
-                .cores
-                .iter()
-                .take(MAX_CORES)
-                .map(|core| cell_columns(core, top, style))
-                .collect();
-            let tints = core_tints(theme, history.cores.len());
-            let mut lines = Vec::with_capacity(1 + core_columns.len());
-            lines.push(line_from(&total_columns, theme.accent, theme));
-            for (core_columns, tint) in core_columns.iter().zip(tints) {
-                lines.push(line_from(core_columns, tint, theme));
-            }
-            graph::render_ranged(
-                buf,
-                top,
-                &lines,
-                cpu_range.min / 100.0,
-                (cpu_range.max / 100.0).max(0.01),
-                style,
-                false,
-            );
-
-            if show_lower && bottom.height > 0 {
-                if show_freq {
-                    let freq_columns = cell_columns(&history.cpu_freq, bottom, style);
-                    let freq = [line_from(&freq_columns, theme.accent, theme)];
-                    graph::render_ranged(
-                        buf,
-                        bottom,
-                        &freq,
-                        freq_range.min,
-                        freq_range.max.max(1.0),
-                        style,
-                        true,
-                    );
-                } else {
-                    let temp_columns = cell_columns(&history.cpu_temp, bottom, style);
-                    let color = heat_color(last(&history.cpu_temp) * 100.0);
-                    let temp = [line_from(&temp_columns, color, theme)];
-                    graph::render_ranged(
-                        buf,
-                        bottom,
-                        &temp,
-                        temp_range.min / 100.0,
-                        (temp_range.max / 100.0).max(0.01),
-                        style,
-                        true,
-                    );
+            if use_freq {
+                let freq_columns = cell_columns(&history.cpu_freq, top, style);
+                let freq = [line_from(&freq_columns, theme.accent, theme)];
+                graph::render_ranged(
+                    buf,
+                    top,
+                    &freq,
+                    freq_range.min,
+                    freq_range.max.max(1.0),
+                    style,
+                    false,
+                );
+            } else {
+                let total_columns = cell_columns(&history.cpu, top, style);
+                let core_columns: Vec<Vec<f32>> = history
+                    .cores
+                    .iter()
+                    .take(MAX_CORES)
+                    .map(|core| cell_columns(core, top, style))
+                    .collect();
+                let tints = core_tints(theme, history.cores.len());
+                let mut lines = Vec::with_capacity(1 + core_columns.len());
+                lines.push(line_from(&total_columns, theme.accent, theme));
+                for (core_columns, tint) in core_columns.iter().zip(tints) {
+                    lines.push(line_from(core_columns, tint, theme));
                 }
+                graph::render_ranged(
+                    buf,
+                    top,
+                    &lines,
+                    cpu_range.min / 100.0,
+                    (cpu_range.max / 100.0).max(0.01),
+                    style,
+                    false,
+                );
+            }
+
+            if show_temp && bottom.height > 0 {
+                let temp_columns = cell_columns(&history.cpu_temp, bottom, style);
+                let color = heat_color(last(&history.cpu_temp) * 100.0);
+                let temp = [line_from(&temp_columns, color, theme)];
+                graph::render_ranged(
+                    buf,
+                    bottom,
+                    &temp,
+                    temp_range.min / 100.0,
+                    (temp_range.max / 100.0).max(0.01),
+                    style,
+                    true,
+                );
             }
 
             if let Some(area) = threads.area {
@@ -319,12 +324,16 @@ fn render_content(
                 );
             } else {
                 let mut value = Label::new();
-                let _ = write!(
-                    value,
-                    "{:.0}%|{:.0}%",
-                    cpu_range.max,
-                    last(&history.cpu) * 100.0
-                );
+                if use_freq {
+                    let _ = write!(value, "{:.0}MHz", last(&history.cpu_freq));
+                } else {
+                    let _ = write!(
+                        value,
+                        "{:.0}%|{:.0}%",
+                        cpu_range.max,
+                        last(&history.cpu) * 100.0
+                    );
+                }
                 if let Some(temp) = snapshot.cpu.temp_c {
                     let _ = write!(value, " {temp:.0}°C");
                 }
@@ -639,22 +648,25 @@ fn draw_threads(
     put_glyph(buf, area.x, bottom - 1, '└', border);
 
     let mut top_label = Label::new();
-    let _ = write!(
-        top_label,
-        "{:.0}%|{:.0}%",
-        cpu_range.max,
-        last(&history.cpu) * 100.0
-    );
+    if freq_view && freq_range.max > 0.0 {
+        let _ = write!(
+            top_label,
+            "{:.0}|{:.0}MHz",
+            freq_range.max,
+            last(&history.cpu_freq)
+        );
+    } else {
+        let _ = write!(
+            top_label,
+            "{:.0}%|{:.0}%",
+            cpu_range.max,
+            last(&history.cpu) * 100.0
+        );
+    }
     draw_box_label(buf, area, 0, top_label.as_str(), theme.accent);
 
     let mut range_label = Label::new();
-    if freq_view && freq_range.max > 0.0 {
-        let _ = write!(
-            range_label,
-            " {:.0} -{:.0}MHz ",
-            freq_range.min, freq_range.max
-        );
-    } else if snapshot.cpu.temp_c.is_some() && temp_range.max > 0.0 {
+    if snapshot.cpu.temp_c.is_some() && temp_range.max > 0.0 {
         let _ = write!(
             range_label,
             " {:.0} -{:.0}℃ ",
@@ -1237,6 +1249,42 @@ mod tests {
         // The footer buttons are part of the panel chrome.
         assert!(text.contains("[freq]"), "freq button missing:\n{text}");
         assert!(text.contains("[detail]"), "detail button missing:\n{text}");
+    }
+
+    #[test]
+    fn cpu_freq_view_swaps_the_upper_graph_and_keeps_temperature() {
+        let snapshot = SystemSnapshot {
+            cpu: CpuSnapshot {
+                total: 0.5,
+                cores: vec![0.25; 4],
+                frequency_mhz: 2400,
+                model: String::new(),
+                temp_c: Some(65.0),
+            },
+            ..SystemSnapshot::default()
+        };
+        let mut app = app(snapshot);
+        app.resize(Rect::new(0, 0, 120, 30));
+        app.handle_key(ratatui::crossterm::event::KeyCode::Char('7'));
+        app.handle_key_event(ratatui::crossterm::event::KeyEvent::new(
+            ratatui::crossterm::event::KeyCode::Up,
+            ratatui::crossterm::event::KeyModifiers::ALT,
+        ));
+        app.handle_key(ratatui::crossterm::event::KeyCode::Char('f'));
+        assert!(app.cpu_freq_view());
+        let text = render_to_string(&app, 100, 14, GraphKind::Cpu);
+        assert!(
+            text.contains("MHz]"),
+            "frequency top border missing:\n{text}"
+        );
+        assert!(
+            text.contains("℃ ]"),
+            "temperature bottom range missing:\n{text}"
+        );
+        assert!(
+            text.contains("65℃"),
+            "per-thread temperatures should remain:\n{text}"
+        );
     }
 
     #[test]

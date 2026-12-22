@@ -1618,7 +1618,7 @@ mod tests {
     }
 
     #[test]
-    fn f_swaps_the_cpu_graph_lower_half_and_changes_the_frame() {
+    fn f_swaps_the_cpu_graph_upper_half_and_changes_the_frame() {
         let (mut app, _) = make_app();
         app.handle_key_event(key(KeyCode::Up, KeyModifiers::ALT));
         app.handle_key(KeyCode::Char('g'));
