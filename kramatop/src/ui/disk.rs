@@ -16,7 +16,6 @@ use crate::fmt::SmallStr;
 use crate::layout::Panel;
 use crate::metrics::DiskStorage;
 use crate::theme::Theme;
-use crate::ui::bar;
 use crate::ui::frame;
 use crate::ui::memory::human_bytes_compact;
 
@@ -105,12 +104,13 @@ fn short_size(bytes: u64) -> SmallStr<8> {
     out
 }
 
-/// Draws the floppy icon: a complete rounded body with a gray face (the
-/// available space from the art), a capacity tag and a three-row usage bar.
+/// Draws the floppy icon from the supplied art: a solid body, a capacity tag
+/// and a ring chart in the inner window. The `*` margin of the art means
+/// available space, so it is painted as a gray surface instead of a glyph.
 fn draw_floppy(buf: &mut Buffer, area: Rect, storage: &DiskStorage, theme: &Theme) {
     let width = area.width.min(FLOPPY_WIDTH);
     let height = area.height.min(FLOPPY_HEIGHT);
-    if width < 10 || height < 6 {
+    if width < 6 || height < 3 {
         return;
     }
     let used = if storage.total == 0 {
@@ -119,49 +119,105 @@ fn draw_floppy(buf: &mut Buffer, area: Rect, storage: &DiskStorage, theme: &Them
         (storage.used as f32 / storage.total as f32).clamp(0.0, 1.0)
     };
     let body = Style::default().fg(theme.secondary);
-    // The face of the disk is the available space: a gray surface.
     let free = Style::default().bg(theme.surface);
-    let tag_style = Style::default().fg(theme.background).bg(theme.accent);
-    let bar_style = Style::default().fg(theme.accent).bg(theme.surface);
+    let label_style = Style::default().fg(theme.background).bg(theme.secondary);
 
+    let inner_w = width as usize;
     for y in 0..height {
         for x in 0..width {
-            let border = x <= 1 || x == width - 1 || y == 0 || y == height - 1;
+            let (symbol, style) = match (x, y) {
+                (_, 0) => ("█", body),
+                (_, 7) if y == height - 1 => {
+                    if x < 10 {
+                        ("█", body)
+                    } else {
+                        (" ", free)
+                    }
+                }
+                (0 | 1, _) => ("█", body),
+                (16 | 17, 1..=6) => (" ", free),
+                _ => (" ", Style::default()),
+            };
             let cell = &mut buf[(area.x + x, area.y + y)];
-            if border {
-                cell.set_symbol("█");
-                cell.set_style(body);
-            } else {
-                cell.set_symbol(" ");
-                cell.set_style(free);
-            }
+            cell.set_symbol(symbol);
+            cell.set_style(style);
         }
     }
 
-    // Capacity tag on the second row, inside the face.
-    if height >= 4 && width >= 12 {
+    // Capacity tag on the third row, matching `█512GB██` in the art.
+    if height >= 3 && inner_w >= 9 {
         let capacity = short_size(storage.total);
         let text = capacity.as_str();
-        let inner_left = 4u16;
-        let tag = format!("█{text}█");
-        let room = width.saturating_sub(inner_left + 2) as usize;
-        let clipped: String = tag.chars().take(room).collect();
-        buf.set_string(area.x + inner_left, area.y + 2, clipped, tag_style);
+        let tag_w = text.chars().count() + 3;
+        let start = 4usize.min(inner_w.saturating_sub(tag_w + 1));
+        buf.set_string(
+            area.x + start as u16,
+            area.y + 2,
+            format!("█{text}██"),
+            label_style,
+        );
     }
 
-    // Three rows of eight cells: the filled share, row-major.
-    if height >= 6 && width >= 13 {
-        let slots = 8 * 3;
-        let filled = (used * slots as f32).round() as usize;
-        for row in 0..3 {
-            for cell in 0..8 {
-                let slot = row * 8 + cell;
-                let x = area.x + 4 + cell as u16;
-                let y = area.y + 3 + row as u16;
-                let target = &mut buf[(x, y)];
-                target.set_symbol(if slot < filled { "▀" } else { " " });
-                target.set_style(bar_style);
+    // Ring chart in the inner window (rows 3..=5, columns 4..=11).
+    if height >= 6 && inner_w >= 13 {
+        let ring = Rect::new(area.x + 4, area.y + 3, 8, 3);
+        draw_ring(buf, ring, used, theme);
+    }
+}
+
+/// Braille dot bits for the 2x4 dot grid inside one cell.
+const BRAILLE_BITS: [[u8; 4]; 2] = [[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x80]];
+
+/// Draws a ring chart in `area` using braille dots. The filled arc starts at
+/// the top and runs clockwise for `value` (`0..=1`).
+fn draw_ring(buf: &mut Buffer, area: Rect, value: f32, theme: &Theme) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let value = value.clamp(0.0, 1.0);
+    let dots_w = area.width as f32 * 2.0;
+    let dots_h = area.height as f32 * 4.0;
+    let cx = dots_w / 2.0;
+    let cy = dots_h / 2.0;
+    let outer = (dots_w.min(dots_h) / 2.0 - 0.5).max(1.0);
+    let inner = (outer * 0.55).max(0.5);
+    let filled_angle = value * std::f32::consts::TAU;
+    let filled_style = Style::default().fg(theme.accent);
+    let empty_style = Style::default().fg(theme.dim);
+
+    for cy_cell in 0..area.height {
+        for cx_cell in 0..area.width {
+            let mut bits = 0u8;
+            let mut any_filled = false;
+            for (dx_cell, col) in (0..2).enumerate() {
+                for (dy_cell, row) in (0..4).enumerate() {
+                    let dx = cx_cell as f32 * 2.0 + dx_cell as f32 + 0.5 - cx;
+                    let dy = cy_cell as f32 * 4.0 + dy_cell as f32 + 0.5 - cy;
+                    let dist = (dx * dx + dy * dy).sqrt();
+                    if dist < inner || dist > outer {
+                        continue;
+                    }
+                    bits |= BRAILLE_BITS[col][row];
+                    let angle = dx.atan2(-dy).rem_euclid(std::f32::consts::TAU);
+                    if angle <= filled_angle {
+                        any_filled = true;
+                    }
+                }
             }
+            if bits == 0 {
+                continue;
+            }
+            let cell = &mut buf[(area.x + cx_cell, area.y + cy_cell)];
+            cell.set_symbol(
+                &char::from_u32(0x2800 + u32::from(bits))
+                    .unwrap_or(' ')
+                    .to_string(),
+            );
+            cell.set_style(if any_filled {
+                filled_style
+            } else {
+                empty_style
+            });
         }
     }
 }
@@ -231,19 +287,7 @@ fn draw_details(
         y += 1;
     }
 
-    // One row for the usage bar, then any health line that still fits.
-    if y < area.bottom() && area.width > 2 {
-        bar::draw_bar(
-            buf,
-            area.x,
-            y,
-            area.width,
-            used,
-            bar::level_color(used, theme),
-            theme.dim,
-        );
-        y += 1;
-    }
+    // No separate usage bar: the floppy's ring chart is the usage gauge.
     if y < area.bottom() {
         buf.set_stringn(
             area.x,
@@ -364,7 +408,11 @@ mod tests {
         assert!(text.contains("80% used"), "details missing:\n{text}");
         assert!(text.contains("disk 1/2"), "selection hint missing:\n{text}");
         assert!(!text.contains('*'), "free margin is not a star:\n{text}");
-        assert!(text.contains('▀'), "usage bar missing:\n{text}");
+        assert!(
+            text.chars()
+                .any(|ch| ('\u{2800}'..='\u{28ff}').contains(&ch)),
+            "ring chart missing:\n{text}"
+        );
 
         // The margin is a gray surface, not a glyph.
         let mut terminal = Terminal::new(TestBackend::new(60, 14)).unwrap();
@@ -372,9 +420,9 @@ mod tests {
             .draw(|frame| render(frame, &app, frame.area(), &crate::theme::THEMES[0]))
             .unwrap();
         let buf = terminal.backend().buffer();
-        // Panel border at x 0; the floppy face is the gray interior.
-        assert_eq!(buf[(16, 2)].symbol(), " ");
-        assert_eq!(buf[(16, 2)].bg, crate::theme::THEMES[0].surface);
+        // Panel border at x 0; the floppy margin sits at x 17.
+        assert_eq!(buf[(17, 2)].symbol(), " ");
+        assert_eq!(buf[(17, 2)].bg, crate::theme::THEMES[0].surface);
     }
 
     #[test]
