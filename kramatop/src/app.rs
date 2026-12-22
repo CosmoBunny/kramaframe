@@ -18,6 +18,9 @@ use crate::profile::{Profile, Section};
 use crate::theme::Theme;
 use crate::ui::{bar, cpu, frame, memory};
 
+/// Redraw period used while only slow bar easing is animating (20 fps).
+const SLOW_FRAME: Duration = Duration::from_millis(50);
+
 /// Sampling intervals cycled with `-` / `+`, in milliseconds.
 pub const INTERVALS: [u64; 7] = [100, 200, 250, 500, 1000, 2000, 5000];
 
@@ -777,6 +780,16 @@ impl App {
 
     pub fn poll_timeout(&self, elapsed: Duration, frame: Duration) -> Duration {
         if self.animator.is_running() {
+            // Only bars are easing: a slower redraw is visually identical and
+            // saves most of the animation's framebuffer work. Fast refreshes
+            // keep the full rate because each tween is short.
+            let frame = if !self.animator.needs_full_rate()
+                && self.config.interval >= Duration::from_millis(250)
+            {
+                frame.max(SLOW_FRAME)
+            } else {
+                frame
+            };
             frame.checked_sub(elapsed).unwrap_or(Duration::ZERO)
         } else {
             self.config.interval.saturating_sub(self.since_sample)

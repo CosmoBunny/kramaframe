@@ -163,6 +163,18 @@ impl Animator {
     pub fn is_running(&self) -> bool {
         self.krama.is_any_animation_inprogress()
     }
+
+    /// Whether a transition that needs full frame rate is running. Slow bar
+    /// easing is the only animation that looks fine at a lower rate, so the
+    /// loop can skip redundant redraws while only bars move.
+    pub fn needs_full_rate(&self) -> bool {
+        ["help", "menu", "layout"]
+            .iter()
+            .any(|class| self.krama.is_animating(class, 0))
+            || (0..crate::layout::PANEL_COUNT as u32).any(|id| {
+                self.krama.is_animating("panel", id) || self.krama.is_animating("focus", id)
+            })
+    }
 }
 
 impl Default for Animator {
@@ -293,6 +305,16 @@ mod tests {
         assert!(mid > 0.0 && mid < 1.0, "mid = {mid}");
         run(&mut anim, 20);
         assert!(anim.focus(Panel::Cpu) < 1e-3);
+    }
+
+    #[test]
+    fn bar_easing_does_not_need_full_rate() {
+        let mut anim = Animator::new();
+        anim.restart_bars(Duration::from_millis(1000));
+        assert!(anim.is_running());
+        assert!(!anim.needs_full_rate(), "bars alone can redraw slower");
+        anim.toggle_focus(Panel::Cpu, true);
+        assert!(anim.needs_full_rate(), "focus needs full rate");
     }
 
     #[test]

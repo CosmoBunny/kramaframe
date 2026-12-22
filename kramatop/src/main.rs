@@ -12,7 +12,7 @@ mod profile;
 mod theme;
 mod ui;
 
-use std::io::Write as _;
+use std::io::{BufWriter, Stdout, Write as _};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -32,6 +32,9 @@ use crate::app::App;
 use crate::config::{Config, SessionStore, default_session_path};
 use crate::metrics::default_backend;
 use crate::profile::Section;
+
+/// Buffered terminal output: frames are many small writes, flushed once.
+type Term = Terminal<CrosstermBackend<BufWriter<Stdout>>>;
 
 /// A lightweight terminal system monitor.
 #[derive(Parser, Debug)]
@@ -92,7 +95,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     enable_raw_mode()?;
-    let mut stdout = std::io::stdout();
+    // Buffer the escape sequences so a frame costs one write, not hundreds.
+    let mut stdout = BufWriter::new(std::io::stdout());
     execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
 
@@ -103,6 +107,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         LeaveAlternateScreen,
         DisableMouseCapture
     )?;
+    terminal.backend_mut().flush()?;
     disable_raw_mode()?;
     ratatui::restore();
 
@@ -117,7 +122,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
 
 fn run(
-    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
+    terminal: &mut Term,
     mut app: App,
     store: &SessionStore,
 ) -> Result<Option<String>, Box<dyn std::error::Error>> {
