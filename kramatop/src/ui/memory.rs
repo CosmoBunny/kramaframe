@@ -28,6 +28,17 @@ pub(crate) fn write_human_bytes<W: fmt::Write>(out: &mut W, bytes: u64) -> fmt::
     write!(out, "{value:<6.1}{:>3}", UNITS[unit])
 }
 
+/// Compact byte count for dense tables: `1024` -> `1.0 K`, keeping the unit
+/// right next to the value so the row reads as one number.
+pub fn human_bytes_compact(bytes: u64) -> String {
+    let full = human_bytes(bytes);
+    let mut parts = full.split_whitespace();
+    match (parts.next(), parts.next()) {
+        (Some(value), Some(unit)) => format!("{value} {unit}"),
+        _ => full,
+    }
+}
+
 /// Formats a byte count with binary units: `1024` -> `1.0     K`.
 pub(crate) fn human_bytes(bytes: u64) -> String {
     let mut out = String::new();

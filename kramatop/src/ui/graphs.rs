@@ -219,10 +219,26 @@ fn render_content(
                 theme.dim,
             );
 
+            let mut value = Label::new();
+            let _ = write!(value, "{:.0}%", last(&history.cpu) * 100.0);
+            if let Some(temp) = snapshot.cpu.temp_c {
+                let _ = write!(value, " {temp:.0}°C");
+            }
+
+            // Per-thread entries: index, usage bar, temperature bar.
+            let threads: Vec<(usize, f32, Option<f32>)> = history
+                .cores
+                .iter()
+                .enumerate()
+                .map(|(index, line)| (index, last(line), snapshot.cpu.temp_c))
+                .collect();
+            let (graph_area, thread_area, entry_width) =
+                thread_layout(plot, threads.len(), value.as_str());
+
             let (top, bottom) = if show_temp {
-                halves(plot)
+                halves(graph_area)
             } else {
-                (plot, Rect::default())
+                (graph_area, Rect::default())
             };
 
             let dot_width = column_width(top, style);
@@ -262,12 +278,20 @@ fn render_content(
                     true,
                 );
             }
-            let mut value = Label::new();
-            let _ = write!(value, "{:.0}%", last(&history.cpu) * 100.0);
-            if let Some(temp) = snapshot.cpu.temp_c {
-                let _ = write!(value, " {temp:.0}°C");
+
+            if let Some(thread_area) = thread_area {
+                draw_threads(
+                    buf,
+                    thread_area,
+                    entry_width,
+                    &threads,
+                    value.as_str(),
+                    temp_range,
+                    theme,
+                );
+            } else {
+                draw_current(buf, inner, value.as_str(), theme);
             }
-            draw_current(buf, inner, value.as_str(), theme);
         }
         GraphKind::Ram => {
             // Upper half: used RAM. Lower half: page cache.
@@ -437,6 +461,128 @@ fn render_content(
                 draw_message(buf, inner, "GPU unavailable", theme.dim);
             }
         }
+    }
+}
+
+/// Gradient levels for the compact thread bars.
+const LEVELS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+
+fn level_glyph(value: f32) -> char {
+    let level = (value.clamp(0.0, 1.0) * 7.0).round() as usize;
+    LEVELS[level.min(LEVELS.len() - 1)]
+}
+
+/// Decimal digits of `value` (at least one).
+fn digits(value: usize) -> usize {
+    let mut value = value;
+    let mut digits = 1;
+    while value >= 10 {
+        value /= 10;
+        digits += 1;
+    }
+    digits
+}
+
+/// Rectangles for the CPU thread box: the remaining graph area, the box (if
+/// it fits) and the width of one thread entry.
+fn thread_layout(plot: Rect, count: usize, value: &str) -> (Rect, Option<Rect>, usize) {
+    if count == 0 || plot.height < 4 || plot.width < 24 {
+        return (plot, None, 0);
+    }
+    let index_width = digits(count.saturating_sub(1));
+    let entry_width = index_width + 2;
+    let max_rows = plot.height.saturating_sub(2) as usize;
+    let rows = count.div_ceil(2).min(max_rows.max(1));
+    let value_width = value.chars().count();
+    let inner_width = (entry_width * 2 + 2).max(value_width + 2) as u16;
+    let box_width = inner_width + 2;
+    // Keep at least a few columns for the graph itself.
+    if box_width + 9 > plot.width {
+        return (plot, None, entry_width);
+    }
+    let box_rect = Rect {
+        x: plot.right() - box_width,
+        y: plot.y,
+        width: box_width,
+        height: rows as u16 + 2,
+    };
+    let graph = Rect {
+        width: plot.width - box_width - 1,
+        ..plot
+    };
+    (graph, Some(box_rect), entry_width)
+}
+
+/// Draws the bordered thread box: total value on the top border, two columns
+/// of `index usage temp` entries inside.
+fn draw_threads(
+    buf: &mut Buffer,
+    area: Rect,
+    entry_width: usize,
+    threads: &[(usize, f32, Option<f32>)],
+    value: &str,
+    temp_range: crate::history::Range,
+    theme: &Theme,
+) {
+    if area.width < 4 || area.height < 3 {
+        return;
+    }
+    let border = Style::default().fg(theme.dim);
+    let right = area.right();
+    let bottom = area.bottom();
+    for x in area.x..right {
+        put_glyph(buf, x, area.y, '─', border);
+        put_glyph(buf, x, bottom - 1, '─', border);
+    }
+    for y in area.y..bottom {
+        put_glyph(buf, area.x, y, '│', border);
+        put_glyph(buf, right - 1, y, '│', border);
+    }
+    put_glyph(buf, area.x, area.y, '┌', border);
+    put_glyph(buf, right - 1, area.y, '┐', border);
+    put_glyph(buf, area.x, bottom - 1, '└', border);
+    put_glyph(buf, right - 1, bottom - 1, '┘', border);
+
+    let title = format!(" {value} ");
+    let title = clip(&title, area.width.saturating_sub(2));
+    buf.set_string(area.x + 1, area.y, title, Style::default().fg(theme.accent));
+
+    let index_width = entry_width.saturating_sub(2);
+    let rows = area.height.saturating_sub(2) as usize;
+    let span = (temp_range.max - temp_range.min).max(1.0);
+    for (slot, (index, usage, temp)) in threads.iter().take(rows * 2).enumerate() {
+        let row = (slot / 2) as u16;
+        let column = (slot % 2) as u16;
+        let x = area.x + 1 + column * (entry_width as u16 + 2);
+        let y = area.y + 1 + row;
+        let mut label = Label::new();
+        let _ = write!(label, "{index:>index_width$}");
+        buf.set_string(x, y, label.as_str(), Style::default().fg(theme.muted));
+        put_glyph(
+            buf,
+            x + index_width as u16,
+            y,
+            level_glyph(*usage),
+            Style::default().fg(theme.accent),
+        );
+        if let Some(temp) = temp {
+            let fraction = ((temp - temp_range.min) / span).clamp(0.0, 1.0);
+            put_glyph(
+                buf,
+                x + index_width as u16 + 1,
+                y,
+                level_glyph(fraction),
+                Style::default().fg(theme.secondary),
+            );
+        }
+    }
+}
+
+fn put_glyph(buf: &mut Buffer, x: u16, y: u16, glyph: char, style: Style) {
+    if x < buf.area.right() && y < buf.area.bottom() {
+        let cell = &mut buf[(x, y)];
+        cell.set_char(glyph);
+        cell.set_style(style);
     }
 }
 
@@ -833,6 +979,43 @@ mod tests {
         assert!(text.contains("CPU GRAPH"));
         // Current values sit on the bottom-left, not in the title.
         assert!(text.contains("50% 65°C"));
+    }
+
+    #[test]
+    fn thread_box_takes_the_right_side_of_the_plot() {
+        let plot = Rect::new(2, 1, 60, 20);
+        let (graph, box_rect, entry_width) = thread_layout(plot, 4, "24% 68°C");
+        let box_rect = box_rect.expect("box should fit");
+        assert_eq!(entry_width, 3, "single-digit indices need one column");
+        assert_eq!(box_rect.right(), plot.right());
+        assert_eq!(box_rect.y, plot.y);
+        assert_eq!(graph.right() + 1, box_rect.x);
+        assert_eq!(graph.height, plot.height);
+        assert!(graph.width >= 8);
+    }
+
+    #[test]
+    fn thread_box_widens_for_two_and_three_digit_indices() {
+        let plot = Rect::new(0, 0, 90, 40);
+        assert_eq!(thread_layout(plot, 4, "v").2, 3);
+        assert_eq!(thread_layout(plot, 12, "v").2, 4);
+        assert_eq!(thread_layout(plot, 101, "v").2, 5);
+        // Tiny plots keep the whole area for the graph.
+        assert!(thread_layout(Rect::new(0, 0, 20, 6), 4, "v").1.is_none());
+    }
+
+    #[test]
+    fn thread_bar_levels_use_the_gradient() {
+        assert_eq!(digits(0), 1);
+        assert_eq!(digits(9), 1);
+        assert_eq!(digits(10), 2);
+        assert_eq!(digits(999), 3);
+        assert_eq!(level_glyph(0.0), '▁');
+        assert_eq!(level_glyph(1.0), '█');
+        assert_eq!(level_glyph(0.5), '▅');
+        // Out-of-range values clamp instead of panicking.
+        assert_eq!(level_glyph(4.0), '█');
+        assert_eq!(level_glyph(-1.0), '▁');
     }
 
     #[test]

@@ -5,7 +5,7 @@ use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Cell, Paragraph, Row, Table};
 
-use super::memory::human_bytes;
+use super::memory::human_bytes_compact;
 use crate::app::App;
 use crate::layout::Panel;
 use crate::theme::Theme;
@@ -130,7 +130,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
                 Cell::from(process.pid.to_string()),
                 name_cell(&process.name, name_width),
                 Cell::from(format!("{:.1}", process.cpu)),
-                Cell::from(human_bytes(process.memory)),
+                Cell::from(human_bytes_compact(process.memory)),
                 Cell::from(activity_bar(process.activity))
                     .style(Style::default().fg(state_color(process.state, theme))),
             ])
@@ -209,7 +209,7 @@ mod tests {
         assert!(text.contains("42"));
         assert!(text.contains("kworker"));
         assert!(text.contains("12.5"));
-        assert!(text.contains("2.0     M"));
+        assert!(text.contains("2.0 M"));
     }
 
     #[test]

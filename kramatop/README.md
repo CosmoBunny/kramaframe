@@ -88,8 +88,16 @@ The process `STATE` column is a five-step sparkline of recent activity: the
 state letter sets a baseline and relative CPU raises it, so a process climbs
 `▁▂▃▅▇` as it gets busier.
 
-Memory sizes and network rates use aligned `K`/`M`/`G`/`T` columns
-(`43.4    K`, `222.4   M`) instead of `KiB`/`MiB` suffixes.
+The CPU graph also carries a small thread box on its right: one entry per
+core with the thread index, a usage bar and a temperature bar
+(`0▃▄  1█▅`). Index columns widen evenly for two- and three-digit thread
+numbers, and the total CPU percentage and temperature sit on the box's top
+border.
+
+Memory sizes and network rates use `K`/`M`/`G`/`T` units instead of
+`KiB`/`MiB` suffixes. Summary labels keep aligned columns (`43.4    K`) while
+the process table uses compact values (`48.0 M`) so the unit stays next to
+the number.
 
 ## Session layout
 

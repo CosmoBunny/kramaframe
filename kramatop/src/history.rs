@@ -75,24 +75,32 @@ impl Series {
             return;
         }
         let out = &mut out[..width];
-        let start = now_ms.saturating_sub(window_ms);
+        // Signed start: before the window has filled, the newest sample sits
+        // at the right edge and the graph grows leftwards from it.
+        let start = now_ms as i64 - window_ms as i64;
         let mut next = 0;
-        let mut held: Option<(u64, f32)> = None;
+        let mut held: Option<(i64, f32)> = None;
 
         for (column, slot) in out.iter_mut().enumerate() {
-            let time = start + (column as u64 * window_ms / width as u64);
+            // Right edge of the column (inclusive); the last column ends at
+            // `now`, so a brand-new sample is visible immediately.
+            let time = if column + 1 == width {
+                now_ms as i64
+            } else {
+                start + ((column as u64 + 1) * window_ms / width as u64) as i64 - 1
+            };
             while next < self.len {
                 let Some(sample_time) = self.time_at(next) else {
                     break;
                 };
-                if sample_time > time {
+                if sample_time as i64 > time {
                     break;
                 }
-                held = Some((sample_time, self.get(next).unwrap_or(0.0)));
+                held = Some((sample_time as i64, self.get(next).unwrap_or(0.0)));
                 next += 1;
             }
             // A held value older than the whole window has scrolled out.
-            if held.is_some_and(|(held_time, _)| held_time + window_ms < now_ms) {
+            if held.is_some_and(|(held_time, _)| held_time + (window_ms as i64) < now_ms as i64) {
                 held = None;
             }
             if let Some((_, value)) = held {
@@ -525,7 +533,7 @@ mod tests {
         // Window 0..=4000, ending now: each column holds the sample at that
         // instant, so the plot is a continuous strip.
         series.columns(4, 4000, 4000, &mut out);
-        assert_eq!(out, [1.0, 2.0, 3.0, 3.0]);
+        assert_eq!(out, [1.0, 9.0, 3.0, 3.0]);
 
         // Time moved on: old samples expire instead of stretching.
         series.columns(4, 20_000, 4000, &mut out);
@@ -533,12 +541,23 @@ mod tests {
     }
 
     #[test]
-    fn a_single_sample_holds_across_the_window() {
+    fn a_single_sample_grows_from_the_right() {
         let mut series = Series::with_capacity(4);
         series.push_at(0.5, 0);
         let mut out = [0.0; 8];
         series.columns(8, 0, 60_000, &mut out);
-        assert_eq!(out, [0.5; 8], "no gaps between samples");
+        assert_eq!(out[7], 0.5, "the newest sample starts at the right edge");
+        assert_eq!(
+            out[..7],
+            [0.0; 7],
+            "nothing is painted into the future-past"
+        );
+        // Once the window has passed it, the strip fills the width.
+        series.columns(8, 60_000, 60_000, &mut out);
+        assert_eq!(out, [0.5; 8]);
+        // And then scrolls out completely.
+        series.columns(8, 60_001, 60_000, &mut out);
+        assert_eq!(out, [0.0; 8]);
     }
 
     #[test]
