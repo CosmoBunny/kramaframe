@@ -1,4 +1,4 @@
-//! The four graph panels: networking, GPU, CPU and RAM history.
+//! The graph panels: networking, GPU, CPU, RAM and disk history.
 //!
 //! CPU and RAM graphs are mirrored around the middle: the upper half grows
 //! from the midline upward (usage) and the lower half hangs from the midline
@@ -39,6 +39,7 @@ pub enum GraphKind {
     Gpu,
     Cpu,
     Ram,
+    Disk,
 }
 
 impl GraphKind {
@@ -48,6 +49,7 @@ impl GraphKind {
             GraphKind::Gpu => "GPU GRAPH",
             GraphKind::Cpu => "CPU GRAPH",
             GraphKind::Ram => "RAM GRAPH",
+            GraphKind::Disk => "DISK GRAPH",
         }
     }
 
@@ -57,6 +59,7 @@ impl GraphKind {
             GraphKind::Gpu => Panel::Gpu,
             GraphKind::Cpu => Panel::Cpu,
             GraphKind::Ram => Panel::Ram,
+            GraphKind::Disk => Panel::Disk,
         }
     }
 }
@@ -75,12 +78,24 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme, kind: GraphKi
     let focus = app.focus_progress(panel);
 
     let buf = f.buffer_mut();
-    let footer = if kind == GraphKind::Cpu {
-        cpu_footer(snapshot)
-    } else {
-        None
+    let footer = match kind {
+        GraphKind::Cpu => cpu_footer(snapshot),
+        GraphKind::Disk => disk_footer(snapshot),
+        _ => None,
     };
-    let inner = if kind == GraphKind::Cpu {
+    let inner = if kind == GraphKind::Disk {
+        let actions = ["detail"];
+        frame::render_full(
+            buf,
+            area,
+            kind.title(),
+            focused,
+            focus,
+            footer.as_deref(),
+            &actions,
+            theme,
+        )
+    } else if kind == GraphKind::Cpu {
         let actions = ["freq", "detail"];
         frame::render_full(
             buf,
@@ -466,6 +481,62 @@ fn render_content(
             );
             draw_current(buf, inner, value.as_str(), theme);
         }
+        GraphKind::Disk => {
+            // Upper half: aggregate read/write throughput. Lower half: the
+            // used fraction of the mount selected in the disk panel.
+            let io_range = history.disk_io_range();
+            let used_range = history.disk_used_range();
+            let left_top = rate_label(io_range.max);
+            let right_top = percent_label(used_range.max);
+            let plot = draw_axes(
+                buf,
+                inner,
+                [left_top.as_str(), "0 B/s", right_top.as_str(), "0%"],
+                theme.accent,
+                theme.secondary,
+                theme.dim,
+            );
+            let show_usage = plot.height >= 5;
+            let (top, bottom) = if show_usage {
+                halves(plot)
+            } else {
+                (plot, Rect::default())
+            };
+            let read = cell_columns(&history.disk_read, top, style);
+            let write = cell_columns(&history.disk_write, top, style);
+            graph::render_ranged(
+                buf,
+                top,
+                &[
+                    line_from(&read, theme.accent, theme),
+                    line_from(&write, theme.secondary, theme),
+                ],
+                0.0,
+                io_range.max.max(1.0),
+                style,
+                false,
+            );
+            if bottom.height > 0 {
+                let used = cell_columns(&history.disk_used, bottom, style);
+                graph::render_ranged(
+                    buf,
+                    bottom,
+                    &[line_from(&used, theme.accent, theme)],
+                    0.0,
+                    1.0,
+                    style,
+                    true,
+                );
+            }
+            let mut value = Label::new();
+            let _ = write!(
+                value,
+                "R{} W{}",
+                human_rate(last(&history.disk_read)),
+                human_rate(last(&history.disk_write))
+            );
+            draw_current(buf, inner, value.as_str(), theme);
+        }
         GraphKind::Gpu => {
             if snapshot.gpu.available {
                 let gpu_range = history.gpu_range();
@@ -596,11 +667,14 @@ fn thread_layout(inner: Rect, count: usize) -> ThreadBox {
         return none();
     }
     let graph_width = inner.width - box_width;
+    let box_height = rows as u16 + 2;
     let area = Rect {
         x: inner.x + graph_width,
-        y: inner.y,
+        // Center the short box vertically instead of pinning it to the top,
+        // which left all the spare height below it.
+        y: inner.y + inner.height.saturating_sub(box_height) / 2,
         width: box_width,
-        height: rows as u16 + 2,
+        height: box_height,
     };
     let graph = Rect {
         width: graph_width,
@@ -761,6 +835,29 @@ fn draw_box_label(buf: &mut Buffer, area: Rect, row: u16, text: &str, color: Col
     let _ = write!(label, "─[{text}]");
     let label = clip(label.as_str(), width);
     buf.set_string(area.x + 1, area.y + row, label, Style::default().fg(color));
+}
+
+/// Drive health summary for the disk graph footer, e.g. `sda health ok · 0 err`.
+fn disk_footer(snapshot: &crate::metrics::SystemSnapshot) -> Option<String> {
+    let health = snapshot.disk.health.first()?;
+    let mut footer = String::new();
+    let _ = write!(
+        footer,
+        "{} health ",
+        health.device.trim_start_matches("/dev/")
+    );
+    match health.passed {
+        Some(true) => footer.push_str("ok"),
+        Some(false) => footer.push_str("FAIL"),
+        None => footer.push_str("n/a"),
+    }
+    if let Some(used) = health.used_percent {
+        let _ = write!(footer, " · {used}% worn");
+    }
+    if let Some(errors) = health.media_errors {
+        let _ = write!(footer, " · {errors} err");
+    }
+    Some(footer)
 }
 
 /// Short model name with the live clock speed for the CPU graph footer, e.g.
@@ -1259,11 +1356,12 @@ mod tests {
         };
         let mut app = app(snapshot);
         app.resize(Rect::new(0, 0, 120, 30));
-        app.handle_key(ratatui::crossterm::event::KeyCode::Char('7'));
         app.handle_key_event(ratatui::crossterm::event::KeyEvent::new(
             ratatui::crossterm::event::KeyCode::Up,
             ratatui::crossterm::event::KeyModifiers::ALT,
         ));
+        // The focused CPU panel's action switches detail -> graph.
+        app.handle_key(ratatui::crossterm::event::KeyCode::Char('g'));
         app.handle_key(ratatui::crossterm::event::KeyCode::Char('f'));
         assert!(app.cpu_freq_view());
         let text = render_to_string(&app, 100, 14, GraphKind::Cpu);
@@ -1318,7 +1416,7 @@ mod tests {
         let area = layout.area.expect("box should fit");
         assert_eq!(layout.index_width, 1);
         assert_eq!(area.right(), inner.right());
-        assert_eq!(area.y, inner.y);
+        assert_eq!(area.y, 1 + (20 - 6) / 2, "vertically centered");
         assert_eq!(area.height, 6, "two borders plus one row per thread");
         assert_eq!(layout.graph.right(), area.x);
         assert_eq!(layout.graph.height, inner.height);
@@ -1480,6 +1578,17 @@ mod tests {
                 vram_total: Some(4 * gib),
                 ..GpuSnapshot::default()
             },
+            disk: crate::metrics::DiskSnapshot {
+                mounts: vec![crate::metrics::DiskMount {
+                    device: "/dev/sda3".into(),
+                    mount: "/".into(),
+                    fs: "ext4".into(),
+                    total: 8 * gib,
+                    used: 4 * gib,
+                    avail: 4 * gib,
+                }],
+                ..crate::metrics::DiskSnapshot::default()
+            },
             ..SystemSnapshot::default()
         };
         let app = app(snapshot);
@@ -1498,6 +1607,11 @@ mod tests {
         let gpu = render_to_string(&app, 40, 14, GraphKind::Gpu);
         assert!(gpu.contains('%'), "gpu axis missing:\n{gpu}");
         assert!(gpu.contains('℃'), "gpu temp axis missing:\n{gpu}");
+
+        let disk = render_to_string(&app, 40, 14, GraphKind::Disk);
+        assert!(disk.contains("/s"), "disk I/O axis missing:\n{disk}");
+        assert!(disk.contains('%'), "disk usage axis missing:\n{disk}");
+        assert!(disk.contains("DISK GRAPH"));
     }
 
     #[test]
@@ -1569,6 +1683,7 @@ mod tests {
             GraphKind::Ram,
             GraphKind::Net,
             GraphKind::Gpu,
+            GraphKind::Disk,
         ] {
             for _ in 0..4 {
                 let _ = render_to_string(&app, 40, 16, kind);

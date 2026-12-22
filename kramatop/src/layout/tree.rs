@@ -13,8 +13,7 @@ use super::{Dir, MIN_HEIGHT, MIN_WIDTH, Mode, PANEL_COUNT, Panel, PanelSet};
 pub const MIN_RATIO: f32 = 0.08;
 pub const MAX_RATIO: f32 = 0.92;
 
-/// Modules in the order they occupy the tree.
-const PANEL_ORDER: [Panel; 4] = [Panel::Net, Panel::Gpu, Panel::Cpu, Panel::Ram];
+use super::PANEL_ORDER;
 
 /// Which way a split divides its rectangle. `Columns` produces left/right
 /// children; `Rows` produces top/bottom children.
@@ -772,7 +771,7 @@ fn modules_tree(modules: &[Panel], narrow: bool) -> Option<Tiling> {
             ),
             Tiling::Leaf(modules[2]),
         )),
-        _ => Some(Tiling::split(
+        4 => Some(Tiling::split(
             Split::Rows,
             0.5,
             Tiling::split(
@@ -788,7 +787,31 @@ fn modules_tree(modules: &[Panel], narrow: bool) -> Option<Tiling> {
                 Tiling::Leaf(modules[3]),
             ),
         )),
+        _ => {
+            // Five or more modules: split into two rows and fill each row
+            // left to right, so no panel is dropped.
+            let half = modules.len() / 2;
+            Some(Tiling::split(
+                Split::Rows,
+                half as f32 / modules.len() as f32,
+                row(&modules[..half]),
+                row(&modules[half..]),
+            ))
+        }
     }
+}
+
+/// One horizontal row of panels, splitting left to right.
+fn row(modules: &[Panel]) -> Tiling {
+    if modules.len() == 1 {
+        return Tiling::Leaf(modules[0]);
+    }
+    Tiling::split(
+        Split::Columns,
+        1.0 / modules.len() as f32,
+        Tiling::Leaf(modules[0]),
+        row(&modules[1..]),
+    )
 }
 
 fn stack(modules: &[Panel]) -> Tiling {
@@ -812,6 +835,7 @@ impl Panel {
             Panel::Gpu => "gpu",
             Panel::Cpu => "cpu",
             Panel::Ram => "ram",
+            Panel::Disk => "disk",
         }
     }
 
@@ -822,6 +846,7 @@ impl Panel {
             "gpu" => Some(Panel::Gpu),
             "cpu" => Some(Panel::Cpu),
             "ram" => Some(Panel::Ram),
+            "disk" => Some(Panel::Disk),
             _ => None,
         }
     }

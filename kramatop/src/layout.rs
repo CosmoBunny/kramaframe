@@ -10,7 +10,7 @@ pub use tree::Tiling;
 
 use ratatui::layout::Rect;
 
-/// Panels, indexed by menu position: `0` process, `1..=4` modules.
+/// Panels, indexed by their slot in the tiling arrays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Panel {
     Process = 0,
@@ -18,15 +18,27 @@ pub enum Panel {
     Gpu = 2,
     Cpu = 3,
     Ram = 4,
+    Disk = 5,
 }
 
-pub const PANEL_COUNT: usize = 5;
+pub const PANEL_COUNT: usize = 6;
 
-/// Entries listed in the menu (`0..=9`).
-pub const MENU_ENTRIES: usize = 10;
+/// Entries listed in the menu: six panels plus the graph style row.
+pub const MENU_ENTRIES: usize = 7;
 
 /// Menu entry that cycles the history graph glyph style.
-pub const GRAPH_STYLE_MENU: usize = 9;
+pub const GRAPH_STYLE_MENU: usize = 6;
+
+/// Panels in menu and digit-key order: `1` CPU, `2` Process, `3` RAM,
+/// `4` Networking, `5` Disk, `6` GPU.
+pub const MENU_PANELS: [Panel; 6] = [
+    Panel::Cpu,
+    Panel::Process,
+    Panel::Ram,
+    Panel::Net,
+    Panel::Disk,
+    Panel::Gpu,
+];
 
 impl Panel {
     pub const ALL: [Panel; PANEL_COUNT] = [
@@ -35,26 +47,38 @@ impl Panel {
         Panel::Gpu,
         Panel::Cpu,
         Panel::Ram,
+        Panel::Disk,
     ];
 
     pub fn index(self) -> usize {
         self as usize
     }
 
-    /// Menu entry for a panel: `0` is the process table, `1..=4` are modules
-    /// in detail mode and `5..=8` the same modules as graphs.
-    pub fn from_menu(index: usize) -> Option<(Panel, Mode)> {
-        match index {
-            0 => Some((Panel::Process, Mode::Detail)),
-            1..=4 => Some((PANEL_ORDER[index - 1], Mode::Detail)),
-            5..=8 => Some((PANEL_ORDER[index - 5], Mode::Graph)),
-            _ => None,
+    /// Panel for a menu row, or `None` for the graph style row.
+    pub fn from_menu(index: usize) -> Option<Panel> {
+        MENU_PANELS.get(index).copied()
+    }
+
+    /// Panels that can also be drawn as a history graph.
+    pub fn has_graph(self) -> bool {
+        self != Panel::Process
+    }
+
+    /// Human-readable name used by the menu.
+    pub fn label(self) -> &'static str {
+        match self {
+            Panel::Process => "Process",
+            Panel::Net => "Networking",
+            Panel::Gpu => "GPU",
+            Panel::Cpu => "CPU",
+            Panel::Ram => "RAM",
+            Panel::Disk => "Disk",
         }
     }
 }
 
-/// Module panels in menu order.
-const PANEL_ORDER: [Panel; 4] = [Panel::Net, Panel::Gpu, Panel::Cpu, Panel::Ram];
+/// Module panels in tiling order (the process table is split off).
+pub const PANEL_ORDER: [Panel; 5] = [Panel::Cpu, Panel::Ram, Panel::Net, Panel::Disk, Panel::Gpu];
 
 /// How a module is drawn: detailed values or a history graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,13 +217,15 @@ mod tests {
     }
 
     #[test]
-    fn menu_entries_map_to_panels_and_modes() {
-        assert_eq!(Panel::from_menu(0), Some((Panel::Process, Mode::Detail)));
-        assert_eq!(Panel::from_menu(1), Some((Panel::Net, Mode::Detail)));
-        assert_eq!(Panel::from_menu(4), Some((Panel::Ram, Mode::Detail)));
-        assert_eq!(Panel::from_menu(5), Some((Panel::Net, Mode::Graph)));
-        assert_eq!(Panel::from_menu(8), Some((Panel::Ram, Mode::Graph)));
-        assert_eq!(Panel::from_menu(9), None);
+    fn menu_entries_follow_the_new_key_order() {
+        assert_eq!(Panel::from_menu(0), Some(Panel::Cpu));
+        assert_eq!(Panel::from_menu(1), Some(Panel::Process));
+        assert_eq!(Panel::from_menu(2), Some(Panel::Ram));
+        assert_eq!(Panel::from_menu(3), Some(Panel::Net));
+        assert_eq!(Panel::from_menu(4), Some(Panel::Disk));
+        assert_eq!(Panel::from_menu(5), Some(Panel::Gpu));
+        assert_eq!(Panel::from_menu(6), None, "the style row has no panel");
+        assert_eq!(PANEL_COUNT, 6);
     }
 
     #[test]
@@ -242,8 +268,31 @@ mod tests {
         let ram = rects[Panel::Ram.index()];
         assert_eq!(net.y, gpu.y);
         assert_eq!(cpu.y, ram.y);
-        assert!(cpu.y > net.y);
+        assert!(cpu.y < net.y, "CPU/RAM form the first row");
         assert_eq!(net.width + gpu.width, cpu.width + ram.width);
+    }
+
+    #[test]
+    fn five_modules_all_get_a_slot() {
+        let mut set = PanelSet::default();
+        for panel in [Panel::Net, Panel::Gpu, Panel::Disk] {
+            set.toggle(panel, Mode::Detail);
+        }
+        let area = area();
+        let rects = Tiling::default_for(&set, false).rects(area);
+        for panel in [Panel::Cpu, Panel::Ram, Panel::Net, Panel::Gpu, Panel::Disk] {
+            let rect = rects[panel.index()];
+            assert!(rect.width > 0 && rect.height > 0, "{panel:?} missing");
+        }
+        let covered: u32 = rects
+            .iter()
+            .map(|rect| u32::from(rect.width) * u32::from(rect.height))
+            .sum();
+        assert_eq!(
+            covered,
+            u32::from(area.width) * u32::from(area.height),
+            "the five modules still fill the body"
+        );
     }
 
     #[test]

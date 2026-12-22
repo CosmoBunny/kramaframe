@@ -1,5 +1,6 @@
 //! System metrics: a backend-agnostic snapshot plus the sampling trait.
 
+pub mod disk;
 pub mod gpu;
 pub mod net;
 pub mod procfs;
@@ -72,6 +73,40 @@ pub struct ProcessInfo {
     pub activity: [u8; 5],
 }
 
+/// One mounted filesystem with sized usage.
+#[derive(Clone, Debug, Default)]
+pub struct DiskMount {
+    pub device: String,
+    pub mount: String,
+    pub fs: String,
+    pub total: u64,
+    pub used: u64,
+    pub avail: u64,
+}
+
+/// Drive health attributes; every field is optional per drive.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DiskHealth {
+    pub device: String,
+    pub used_percent: Option<u8>,
+    pub media_errors: Option<u64>,
+    pub available_spare: Option<u8>,
+    pub critical_warning: Option<u8>,
+    pub temp_c: Option<u32>,
+    pub passed: Option<bool>,
+}
+
+/// Disk mounts, I/O throughput and drive health.
+#[derive(Clone, Debug, Default)]
+pub struct DiskSnapshot {
+    pub mounts: Vec<DiskMount>,
+    /// Aggregate read bytes per second over whole disks.
+    pub read_rate: f32,
+    /// Aggregate write bytes per second over whole disks.
+    pub write_rate: f32,
+    pub health: Vec<DiskHealth>,
+}
+
 /// Everything sampled in one refresh.
 #[derive(Clone, Debug, Default)]
 pub struct SystemSnapshot {
@@ -82,6 +117,7 @@ pub struct SystemSnapshot {
     pub processes: Vec<ProcessInfo>,
     pub net: NetworkSnapshot,
     pub gpu: GpuSnapshot,
+    pub disk: DiskSnapshot,
 }
 
 /// A source of system metrics.
@@ -100,6 +136,10 @@ pub trait Metrics: Send {
     /// Tells the backend how many process rows to keep, including the buffer
     /// above the visible window used for scrolling, sorting and search.
     fn set_process_rows(&mut self, _rows: usize) {}
+
+    /// Tells the backend whether the disk panel is visible, so mount sizing,
+    /// I/O parsing and health probes only run while their output is on screen.
+    fn set_disk_active(&mut self, _active: bool) {}
 }
 
 /// Creates the backend for the current platform.

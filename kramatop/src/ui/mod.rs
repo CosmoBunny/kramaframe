@@ -6,6 +6,7 @@ use ratatui::Frame;
 
 pub mod bar;
 pub mod cpu;
+pub mod disk;
 pub mod frame;
 pub mod gpu;
 pub mod graph;
@@ -65,6 +66,10 @@ fn draw_panel(f: &mut Frame, app: &App, panel: Panel) {
         (Panel::Ram, Some(Mode::Detail)) => memory::render(f, app, rect, &theme),
         (Panel::Ram, Some(Mode::Graph)) => {
             graphs::render(f, app, rect, &theme, graphs::GraphKind::Ram)
+        }
+        (Panel::Disk, Some(Mode::Detail)) => disk::render(f, app, rect, &theme),
+        (Panel::Disk, Some(Mode::Graph)) => {
+            graphs::render(f, app, rect, &theme, graphs::GraphKind::Disk)
         }
         _ => {}
     }

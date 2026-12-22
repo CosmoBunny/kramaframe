@@ -139,6 +139,8 @@ pub struct App {
     search_open: bool,
     process_cursor: usize,
     process_marks: BTreeSet<u32>,
+    /// Mount selected in the disk panel.
+    disk_selected: usize,
     quit: bool,
     since_sample: Duration,
 }
@@ -172,6 +174,7 @@ impl App {
 
         let mut history = History::new();
         history.push_at(&snapshot, 0);
+        history.push_disk_usage(disk_usage(&snapshot.disk.mounts, 0), 0);
 
         let bars = Bars::new(&snapshot);
         let mut displayed = BarValues::from_snapshot(&snapshot);
@@ -210,6 +213,7 @@ impl App {
             search_open: false,
             process_cursor: 0,
             process_marks: BTreeSet::new(),
+            disk_selected: 0,
             quit: false,
             since_sample: Duration::ZERO,
         }
@@ -278,6 +282,12 @@ impl App {
             self.snapshot = self.metrics.sample();
             self.history
                 .push_at(&self.snapshot, self.elapsed.as_millis() as u64);
+            if self.clamp_disk_selection() {
+                self.history.reset_disk_usage();
+            }
+            let used = disk_usage(&self.snapshot.disk.mounts, self.disk_selected);
+            self.history
+                .push_disk_usage(used, self.elapsed.as_millis() as u64);
             self.since_sample = Duration::ZERO;
             self.bars.retarget(&self.displayed, &self.snapshot);
             if self.config.animations {
@@ -372,6 +382,8 @@ impl App {
     fn update_metrics_hints(&mut self) {
         self.metrics
             .set_gpu_active(self.panels.is_shown(Panel::Gpu));
+        self.metrics
+            .set_disk_active(self.panels.is_shown(Panel::Disk));
         let process = self.panels.is_shown(Panel::Process);
         self.metrics.set_process_active(process);
         if process {
@@ -584,9 +596,11 @@ impl App {
                 self.reset_layout();
             }
 
-            // Menu entries: `0` process, `1..=4` modules, `5..=8` graphs.
-            KeyCode::Char(digit @ '0'..='9') => {
-                self.apply_menu(digit as usize - '0' as usize);
+            // Panel keys: `1` CPU, `2` Process, `3` RAM, `4` Networking,
+            // `5` Disk, `6` GPU. They toggle visibility and keep the mode.
+            KeyCode::Char(digit @ '1'..='6') => {
+                let panel = layout::MENU_PANELS[digit as usize - '1' as usize];
+                self.toggle_panel(panel);
             }
 
             // `+` refreshes faster (shorter interval), `-` slower.
@@ -610,6 +624,16 @@ impl App {
                 if let Some(key) = ProcessSort::from_key(ch) {
                     self.select_process_sort(key);
                 }
+            }
+            KeyCode::Up | KeyCode::Char('k')
+                if !self.menu_open && !self.show_help && self.focused == Panel::Disk =>
+            {
+                self.move_disk_selection(-1);
+            }
+            KeyCode::Down | KeyCode::Char('j')
+                if !self.menu_open && !self.show_help && self.focused == Panel::Disk =>
+            {
+                self.move_disk_selection(1);
             }
             KeyCode::Up | KeyCode::Char('k')
                 if !self.menu_open && !self.show_help && self.process_focused() =>
@@ -654,6 +678,8 @@ impl App {
                 }
             }
 
+            KeyCode::Left if self.menu_open => self.set_menu_mode(Mode::Detail),
+            KeyCode::Right if self.menu_open => self.set_menu_mode(Mode::Graph),
             KeyCode::Up | KeyCode::Char('k') if self.menu_open => {
                 let entries = layout::MENU_ENTRIES;
                 self.menu_index = (self.menu_index + entries - 1) % entries;
@@ -674,23 +700,54 @@ impl App {
         }
     }
 
-    /// Toggles the panel behind menu entry `index`, or cycles graph style.
+    /// Runs the menu's Enter action: toggle the selected panel, or cycle the
+    /// graph style on the last row.
     fn apply_menu(&mut self, index: usize) {
         if index == layout::GRAPH_STYLE_MENU {
             self.config.graph_style = self.config.graph_style.next();
             return;
         }
-        let Some((panel, mode)) = Panel::from_menu(index) else {
-            return;
-        };
+        if let Some(panel) = Panel::from_menu(index) {
+            self.toggle_panel(panel);
+        }
+    }
+
+    /// Shows or hides `panel`, keeping the mode it already had (detail when it
+    /// was hidden). Used by the digit keys and the menu.
+    fn toggle_panel(&mut self, panel: Panel) {
+        let mode = self.panels.mode(panel).unwrap_or(Mode::Detail);
         let was_shown = self.panels.is_shown(panel);
         self.panels.toggle(panel, mode);
         let now_shown = self.panels.is_shown(panel);
-        if was_shown && now_shown {
-            // Detail <-> graph keeps the panel in place.
+        if was_shown == now_shown {
             return;
         }
         self.after_visibility(panel, was_shown, now_shown);
+    }
+
+    /// Menu `←`/`→`: open the selected panel in detail/graph, or switch an
+    /// already visible panel to that mode. Process has no graph.
+    fn set_menu_mode(&mut self, mode: Mode) {
+        if self.menu_index == layout::GRAPH_STYLE_MENU {
+            self.config.graph_style = self.config.graph_style.next();
+            return;
+        }
+        let Some(panel) = Panel::from_menu(self.menu_index) else {
+            return;
+        };
+        if mode == Mode::Graph && !panel.has_graph() {
+            return;
+        }
+        let was_shown = self.panels.is_shown(panel);
+        let previous = self.panels.mode(panel);
+        if was_shown && previous == Some(mode) {
+            return;
+        }
+        self.panels.set(panel, mode);
+        self.session_dirty = true;
+        if !was_shown {
+            self.after_visibility(panel, false, true);
+        }
     }
 
     fn after_visibility(&mut self, panel: Panel, was_shown: bool, now_shown: bool) {
@@ -704,6 +761,8 @@ impl App {
             .set_gpu_active(self.panels.is_shown(Panel::Gpu));
         self.metrics
             .set_process_active(self.panels.is_shown(Panel::Process));
+        self.metrics
+            .set_disk_active(self.panels.is_shown(Panel::Disk));
         if !now_shown && self.focused == panel {
             self.ensure_focus();
         }
@@ -1055,6 +1114,16 @@ impl App {
         &self.history
     }
 
+    /// Mount selected in the disk panel.
+    pub fn disk_selected(&self) -> usize {
+        self.disk_selected
+    }
+
+    /// The mount the disk panel is showing, if any.
+    pub fn selected_mount(&self) -> Option<&crate::metrics::DiskMount> {
+        self.snapshot.disk.mounts.get(self.disk_selected)
+    }
+
     pub fn interval(&self) -> Duration {
         self.config.interval
     }
@@ -1158,6 +1227,8 @@ impl App {
         self.custom_layout = true;
         self.metrics
             .set_process_active(self.panels.is_shown(Panel::Process));
+        self.metrics
+            .set_disk_active(self.panels.is_shown(Panel::Disk));
 
         // Draw the restored arrangement immediately instead of tweening from
         // whatever was on screen before the session was loaded.
@@ -1295,6 +1366,29 @@ impl App {
         }
     }
 
+    /// Keeps the disk selection inside the mount list; returns whether it
+    /// moved because the list shrank or grew.
+    fn clamp_disk_selection(&mut self) -> bool {
+        let len = self.snapshot.disk.mounts.len();
+        let max = len.saturating_sub(1);
+        let before = self.disk_selected;
+        self.disk_selected = self.disk_selected.min(max);
+        before != self.disk_selected
+    }
+
+    fn move_disk_selection(&mut self, delta: isize) {
+        let len = self.snapshot.disk.mounts.len();
+        if len == 0 {
+            return;
+        }
+        let current = self.disk_selected.min(len - 1);
+        let next = (current as isize + delta).clamp(0, len as isize - 1) as usize;
+        if next != self.disk_selected {
+            self.disk_selected = next;
+            self.history.reset_disk_usage();
+        }
+    }
+
     fn clamp_process_cursor(&mut self) {
         let len = self.visible_processes().len();
         self.process_cursor = if len == 0 {
@@ -1401,6 +1495,26 @@ impl App {
             hash.u32(quantize(interface.rx_rate, 1.0));
             hash.u32(quantize(interface.tx_rate, 1.0));
         }
+        hash.u32(quantize(snap.disk.read_rate, 1.0));
+        hash.u32(quantize(snap.disk.write_rate, 1.0));
+        hash.u32(snap.disk.mounts.len() as u32);
+        for mount in snap.disk.mounts.iter().take(16) {
+            hash.str(&mount.mount);
+            hash.u64(mount.total);
+            hash.u64(mount.used);
+            hash.u64(mount.avail);
+        }
+        hash.u32(snap.disk.health.len() as u32);
+        for health in &snap.disk.health {
+            hash.str(&health.device);
+            hash.u32(health.used_percent.unwrap_or(0) as u32);
+            hash.u64(health.media_errors.unwrap_or(0));
+            hash.u32(health.available_spare.unwrap_or(0) as u32);
+            hash.u32(health.critical_warning.unwrap_or(0) as u32);
+            hash.u32(health.passed.map_or(2, u32::from));
+        }
+        hash.u32(self.disk_selected as u32);
+
         hash.u32(quantize_unit(snap.gpu.usage.unwrap_or(0.0)));
         hash.u32(u32::from(snap.gpu.available));
         hash.u64(snap.gpu.vram_used.unwrap_or(0));
@@ -1552,6 +1666,17 @@ fn contains(rect: Rect, x: u16, y: u16) -> bool {
         && x < rect.right()
         && y >= rect.y
         && y < rect.bottom()
+}
+
+/// Used fraction of mount `index`, or zero when there is no such mount.
+fn disk_usage(mounts: &[crate::metrics::DiskMount], index: usize) -> f32 {
+    mounts.get(index).map_or(0.0, |mount| {
+        if mount.total == 0 {
+            0.0
+        } else {
+            (mount.used as f32 / mount.total as f32).clamp(0.0, 1.0)
+        }
+    })
 }
 
 /// Scales a non-negative value (percent-like values may exceed 1).
@@ -1722,31 +1847,43 @@ mod tests {
     }
 
     #[test]
-    fn number_keys_toggle_panels_and_modes() {
+    fn number_keys_toggle_the_new_panel_order() {
         let (mut app, _) = make_app();
-
-        // 1 = networking detail.
-        app.handle_key(KeyCode::Char('1'));
-        assert_eq!(app.panel_mode(Panel::Net), Some(Mode::Detail));
-        // 5 = networking graph switches the same panel in place.
-        app.handle_key(KeyCode::Char('5'));
-        assert_eq!(app.panel_mode(Panel::Net), Some(Mode::Graph));
-        // 5 again hides it.
-        app.handle_key(KeyCode::Char('5'));
+        // CPU, Process and RAM start visible; the rest start hidden.
+        for (key, panel) in [
+            ('1', Panel::Cpu),
+            ('2', Panel::Process),
+            ('3', Panel::Ram),
+            ('4', Panel::Net),
+            ('5', Panel::Disk),
+            ('6', Panel::Gpu),
+        ] {
+            let was_shown = app.panels().is_shown(panel);
+            // First press flips visibility.
+            app.handle_key(KeyCode::Char(key));
+            assert_eq!(
+                app.panels().is_shown(panel),
+                !was_shown,
+                "key {key} toggles {panel:?}"
+            );
+            // Second press flips back, keeping detail mode.
+            app.handle_key(KeyCode::Char(key));
+            assert_eq!(app.panels().is_shown(panel), was_shown, "key {key}");
+            if was_shown {
+                assert_eq!(app.panel_mode(panel), Some(Mode::Detail), "key {key}");
+            }
+        }
+        // Old digits no longer open panels.
+        app.handle_key(KeyCode::Char('0'));
+        app.handle_key(KeyCode::Char('7'));
         assert_eq!(app.panel_mode(Panel::Net), None);
-
-        // 0 toggles the process table.
-        app.handle_key(KeyCode::Char('0'));
-        assert!(!app.panels().is_shown(Panel::Process));
-        app.handle_key(KeyCode::Char('0'));
-        assert!(app.panels().is_shown(Panel::Process));
     }
 
     #[test]
     fn closing_a_panel_frees_its_space() {
         let (mut app, _) = make_app();
         let before = app.panel_rect(Panel::Ram);
-        app.handle_key(KeyCode::Char('4'));
+        app.handle_key(KeyCode::Char('3'));
         settle(&mut app);
         assert!(before.height > 0);
         assert_eq!(app.panel_rect(Panel::Ram).height, 0);
@@ -1794,11 +1931,19 @@ mod tests {
             "style entry should cycle on Enter"
         );
 
-        // A panel entry still toggles with Enter.
+        // A panel entry still toggles with Enter: row 0 is CPU.
         app.handle_key(KeyCode::Down);
         assert_eq!(app.menu_index(), 0);
         app.handle_key(KeyCode::Enter);
-        assert!(!app.panels().is_shown(Panel::Process));
+        assert!(!app.panels().is_shown(Panel::Cpu));
+        app.handle_key(KeyCode::Enter);
+        assert!(app.panels().is_shown(Panel::Cpu));
+
+        // Right switches the selected panel to its graph, left back.
+        app.handle_key(KeyCode::Right);
+        assert_eq!(app.panel_mode(Panel::Cpu), Some(Mode::Graph));
+        app.handle_key(KeyCode::Left);
+        assert_eq!(app.panel_mode(Panel::Cpu), Some(Mode::Detail));
 
         // Esc closes the menu.
         app.handle_key(KeyCode::Esc);
@@ -1806,10 +1951,10 @@ mod tests {
     }
 
     #[test]
-    fn nine_cycles_graph_style_from_anywhere() {
+    fn graph_style_key_cycles_from_anywhere() {
         let (mut app, _) = make_app();
         let style = app.graph_style();
-        app.handle_key(KeyCode::Char('9'));
+        app.handle_key(KeyCode::Char('G'));
         assert_ne!(app.graph_style(), style);
         assert_eq!(app.graph_style(), style.next());
     }
@@ -2635,7 +2780,7 @@ mod tests {
         let ram = app.panel_rect(Panel::Ram);
         assert_eq!(ram.height, process.y, "RAM sits above Process");
 
-        app.handle_key(KeyCode::Char('3'));
+        app.handle_key(KeyCode::Char('1'));
         settle(&mut app);
         let cpu = app.panel_rect(Panel::Cpu);
         // The CPU lands inside the old Process box, not beside RAM.
@@ -2679,7 +2824,7 @@ mod tests {
         let (mut app, _) = make_app();
         app.handle_key_event(key(KeyCode::Up, KeyModifiers::ALT));
         app.handle_key_event(key(KeyCode::Right, KeyModifiers::SHIFT));
-        app.handle_key(KeyCode::Char('2')); // show GPU
+        app.handle_key(KeyCode::Char('6')); // show GPU
         app.handle_key(KeyCode::Char('G')); // non-default graph style
         settle(&mut app);
 

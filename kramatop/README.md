@@ -1,6 +1,6 @@
 # kramatop
 
-`kramatop` is a btop-style terminal system monitor built with [ratatui](https://ratatui.rs) and `kramaframe`. It renders a live dashboard of CPU, memory, networking, GPU and running processes, using animated panels that stay smooth without wasting cycles. It is currently Linux-first, reading its metrics from `/proc`.
+`kramatop` is a btop-style terminal system monitor built with [ratatui](https://ratatui.rs) and `kramaframe`. It renders a live dashboard of CPU, memory, networking, disk, GPU and running processes, using animated panels that stay smooth without wasting cycles. It is currently Linux-first, reading its metrics from `/proc`.
 
 ## Build & run
 
@@ -37,12 +37,12 @@ cargo build --release -p kramatop
 | Key | Action |
 | --- | --- |
 | `m` | Open/close the menu; when help is open it closes that instead, like `Esc`. |
-| `0` | Toggle the process table. |
-| `1` / `5` | Show networking as a panel / graph (press again to hide). |
-| `2` / `6` | Show GPU as a panel / graph. |
-| `3` / `7` | Show CPU as a panel / graph. |
-| `4` / `8` | Show RAM as a panel / graph. |
-| `9` | Cycle graph style; also available as menu entry `9` (braille, eighths, quadrants, legacy). |
+| `1` | Toggle the CPU panel. |
+| `2` | Toggle the process table. |
+| `3` | Toggle the RAM panel. |
+| `4` | Toggle the networking panel. |
+| `5` | Toggle the disk panel. |
+| `6` | Toggle the GPU panel. |
 | `-` / `+` | Slower / faster refresh interval. |
 | `h`, `?` | Toggle help. |
 | `t` | Cycle theme. |
@@ -59,16 +59,16 @@ cargo build --release -p kramatop
 | Mouse | Click to focus, click `[X]` to close, click `[action]` to toggle, drag borders/corners to resize, drag the body onto another panel to swap. |
 | `Alt+F` | Search processes (name or PID); press it again to reverse the wipe. `←`/`→` (or `Home`/`End`) move the caret, `Backspace`/`Delete` edit at it. Closing the field (`Enter`, `Esc`, `Alt+F` again or moving focus) clears the filter. |
 | `P` / `N` / `C` / `M` / `S` | Sort the process table by PID, name, CPU, memory or state; press the same letter again to flip the direction. |
-| `↑`/`↓`, `j`/`k` | Move the process cursor (when the process table has focus). |
+| `↑`/`↓`, `j`/`k` | Move the process cursor or the disk mount selection (when that panel has focus). |
 | `Space` | Mark or unmark the process under the cursor. |
 | `Shift+M` | Close the topmost overlay, like `Esc`. |
 | `q`, `Ctrl-C` | Quit. |
-| `↑`/`↓`, `Enter` | Navigate and toggle inside the menu. |
+| `↑`/`↓`, `←`/`→`, `Enter` | In the menu: select an entry, switch it between detail and graph, open/close it. |
 
 Panels are arranged by a dynamic tiling tree: every split holds a ratio, so
 the visible panels always fill the terminal exactly, with no gaps or
 overlaps, at any size. The default is modules above and the process table
-below (4 modules form a 2x2 grid, narrow terminals stack vertically), but
+below (modules form a grid, narrow terminals stack vertically), but
 `Shift`+arrows, mouse border drags and swaps reshape it freely. A newly
 shown panel splits the focused container, stacking it when that container is
 taller than it is wide and placing it side by side otherwise. The focused
@@ -97,7 +97,7 @@ with a `▲`/`▼` arrow. The cursor row is inverted and marked rows keep a tint
 accent background across re-sorts and filters. `Alt+F` opens a one-line search
 field on the panel's bottom row: a fast 0.18 s right-to-left wipe with a
 fractional block edge reveals a gray surface, then the query fades in behind
-an inverted block cursor with no underline. The caret moves freely through the
+a thin line cursor (`│`) with no underline. The caret moves freely through the
 query (`←`/`→`, `Home`/`End`) and edits happen at its position; long queries
 scroll inside the field. The filter matches a name substring or a PID, and
 closing the field clears it automatically. When the table has more rows than
@@ -106,8 +106,8 @@ no extra column; `↑`/`↓`, `j`/`k` and the mouse wheel scroll the window. `Sh
 overlays, and the palette gained `text` and `surface` roles for primary text
 and raised neutral backgrounds.
 
-The CPU graph also carries a small thread box on its right with one line per
-core: the thread index on a light background, a gray-backed cyan usage
+The CPU graph also carries a small thread box on its right, vertically
+centered in the panel, with one line per core: the thread index on a light background, a gray-backed cyan usage
 sparkline, then the gray-backed temperature (heat-coloured) and usage. Index
 columns widen evenly for two- and three-digit thread numbers. When the panel
 is too short for one row per thread the box compacts sideways: threads fill
@@ -120,6 +120,15 @@ The bottom border of the panel itself shows the short CPU model and clock speed
 (`[i5-4210U @ 2.70 GHz]`) on the left and `[freq]` / `[detail]` buttons on the
 right; `f` swaps the upper graph between CPU usage and clock speed while the
 lower temperature graph stays in place.
+
+The disk panel lists real mounted filesystems (pseudo filesystems and
+duplicate bind mounts are dropped). The selected mount comes first: its
+capacity sits in a fixed floppy icon whose inner bar grows with used space
+(`*` fills the free margin), and the device, filesystem, used/total, free
+space and percentage sit beside it. `↑`/`↓` (or `j`/`k`) walk the mounts. Its
+graph mirrors I/O on top (aggregate read/write from `/proc/diskstats`) and the
+selected mount's usage history below; the footer summarizes drive health
+from NVMe sysfs attributes or a cached background `smartctl -A` probe.
 
 Memory sizes and network rates use `K`/`M`/`G`/`T` units instead of
 `KiB`/`MiB` suffixes. Summary labels keep aligned columns (`43.4    K`) while
@@ -161,6 +170,7 @@ kramatop/
 │   │   ├── mod.rs       # snapshot types and the Metrics trait
 │   │   ├── procfs.rs    # Linux /proc sampling
 │   │   ├── net.rs       # /proc/net/dev parsing and rates
+│   │   ├── disk.rs      # statvfs mounts, diskstats I/O, NVMe/SMART health
 │   │   └── gpu.rs       # amdgpu / NVIDIA / i915 probes, rate-limited
 │   └── ui/
 │       ├── mod.rs       # panel dispatch, overlays
@@ -171,8 +181,9 @@ kramatop/
 │       ├── net.rs       # network panel
 │       ├── gpu.rs       # GPU panel
 │       ├── process.rs   # process table
+│       ├── disk.rs      # mount floppy gauge and details
 │       ├── graph.rs     # history graph renderer (braille/blocks)
-│       ├── graphs.rs    # the four graph panels
+│       ├── graphs.rs    # the graph panels
 │       ├── menu.rs      # the `m` menu
 │       └── help.rs      # animated help overlay
 └── Cargo.toml

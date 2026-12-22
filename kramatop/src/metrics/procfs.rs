@@ -6,6 +6,7 @@ use std::io::Read as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use super::disk::DiskProbe;
 use super::gpu::Gpu;
 use super::net as netmod;
 use super::{
@@ -150,6 +151,10 @@ pub struct Procfs {
     cpu_model: String,
     /// Smoothed activeness history per pid.
     activity: HashMap<u32, Activity>,
+    /// Disk mounts, throughput and health sampler.
+    disk: DiskProbe,
+    /// Whether the disk panel is visible.
+    disk_active: bool,
 }
 
 impl Procfs {
@@ -173,6 +178,8 @@ impl Procfs {
             process_rows: MAX_PROCESSES,
             cpu_model: parse_cpuinfo_model(&read_file(PROC_CPUINFO)),
             activity: HashMap::new(),
+            disk: DiskProbe::new(),
+            disk_active: false,
         }
     }
 
@@ -368,6 +375,7 @@ impl Metrics for Procfs {
         let processes = self.sample_processes();
         let net = self.sample_net();
         let gpu = self.gpu.sample();
+        let disk = self.disk.sample(self.disk_active);
 
         SystemSnapshot {
             cpu,
@@ -377,6 +385,7 @@ impl Metrics for Procfs {
             processes,
             net,
             gpu,
+            disk,
         }
     }
 
@@ -396,6 +405,10 @@ impl Metrics for Procfs {
 
     fn set_process_rows(&mut self, rows: usize) {
         self.process_rows = rows.clamp(1, MAX_PROCESSES);
+    }
+
+    fn set_disk_active(&mut self, active: bool) {
+        self.disk_active = active;
     }
 }
 

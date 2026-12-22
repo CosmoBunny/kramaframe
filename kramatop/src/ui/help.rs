@@ -11,14 +11,10 @@ use crate::theme::{Theme, blend};
 const TARGET_WIDTH: u16 = 48;
 
 /// Key hints, padded so the description column lines up.
-const KEYS: [(&str, &str); 26] = [
+const KEYS: [(&str, &str); 21] = [
     ("m               ", "menu / close overlay"),
-    ("0               ", "process table"),
-    ("1 / 5           ", "networking / graph"),
-    ("2 / 6           ", "gpu / graph"),
-    ("3 / 7           ", "cpu / graph"),
-    ("4 / 8           ", "ram / graph"),
-    ("9               ", "graph style (menu)"),
+    ("1 - 6           ", "cpu/process/ram/net/disk/gpu"),
+    ("left/right      ", "menu mode / search cursor"),
     ("- / +           ", "refresh interval"),
     ("g               ", "focused action"),
     ("G               ", "graph style"),
@@ -28,15 +24,14 @@ const KEYS: [(&str, &str); 26] = [
     ("alt+arrows      ", "focus panel"),
     ("alt+o           ", "rotate split"),
     ("shift+arrows    ", "move panel border"),
-    ("shift+alt+arrows ", "swap with neighbour"),
+    ("shift+alt+arrows", "swap with neighbour"),
     ("x / enter       ", "close / action"),
     ("r               ", "reset layout"),
     ("mouse           ", "drag edge resize, body swap"),
     ("alt+f           ", "search processes"),
-    ("left/right      ", "move search cursor"),
     ("P/N/C/M/S       ", "sort process column"),
     ("space           ", "mark process row"),
-    ("up/down, j/k    ", "move process cursor"),
+    ("up/down, j/k    ", "move process / disk mount"),
     ("shift+m         ", "close overlay (esc)"),
 ];
 
@@ -150,7 +145,7 @@ mod tests {
             .map(|cell| cell.symbol())
             .collect();
         assert!(text.contains("quit"));
-        assert!(text.contains("networking / graph"));
+        assert!(text.contains("cpu/process/ram/net/disk/gpu"));
         assert!(text.contains("focus panel"));
         assert!(text.contains("move panel border"));
         assert!(text.contains("swap with neighbour"));

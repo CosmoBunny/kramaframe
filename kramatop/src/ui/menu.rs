@@ -17,37 +17,18 @@ use crate::theme::{Theme, blend};
 
 /// Fully-open menu size; the animation grows toward it.
 const TARGET_WIDTH: u16 = 40;
-/// Border + nine entries + a gap + the two footer rows + border.
+/// Border + seven entries + a gap + the two footer rows + border.
 const TARGET_HEIGHT: u16 = MENU_ENTRIES as u16 + 5;
 
 /// Key hints, one per footer row so they fit the narrow box.
-const HINTS: &str = " up/down select  enter toggle  g style";
+const HINTS: &str = " up/down select  left/right mode  enter toggle";
 
-/// Labels for the nine entries, in menu order.
-const LABELS: [&str; MENU_ENTRIES] = [
-    "Process",
-    "Networking",
-    "GPU",
-    "CPU",
-    "RAM",
-    "Graph: Networking",
-    "Graph: GPU",
-    "Graph: CPU",
-    "Graph: RAM",
-    "Graph style",
-];
-
-/// Marker for an entry: filled when shown in this mode, half when shown in
-/// the other mode, empty when hidden.
+/// Marker for a panel row: filled when shown, empty when hidden.
 fn marker(panels: &PanelSet, index: usize) -> char {
-    let Some((panel, mode)) = Panel::from_menu(index) else {
+    let Some(panel) = Panel::from_menu(index) else {
         return ' ';
     };
-    match panels.mode(panel) {
-        Some(shown) if shown == mode => '●',
-        Some(_) => '◐',
-        None => '○',
-    }
+    if panels.is_shown(panel) { '●' } else { '○' }
 }
 
 pub fn render(f: &mut Frame, app: &App, area: Rect, progress: f32) {
@@ -123,7 +104,7 @@ fn draw(
     let entry_rows = inner.height.saturating_sub(3).min(MENU_ENTRIES as u16);
     let accent = faded(theme.accent);
     let selected_style = Style::default().fg(theme.background).bg(accent);
-    for (index, label) in LABELS.iter().enumerate().take(entry_rows as usize) {
+    for index in 0..entry_rows as usize {
         let y = inner.y + index as u16;
 
         // Fill the whole row first so the selection reads as a block.
@@ -131,15 +112,21 @@ fn draw(
             buf.set_style(Rect::new(inner.x, y, inner.width, 1), selected_style);
         }
 
-        let mut row: SmallStr<40> = SmallStr::new();
+        let mut row: SmallStr<48> = SmallStr::new();
         if index == GRAPH_STYLE_MENU {
-            let _ = write!(row, " ● {index}  Graph style: {graph_style} (G)");
-        } else {
+            let _ = write!(row, " ● {}  Graph style: {graph_style} (G)", index + 1);
+        } else if let Some(panel) = Panel::from_menu(index) {
+            let mode = match panels.mode(panel) {
+                Some(crate::layout::Mode::Detail) => " · detail",
+                Some(crate::layout::Mode::Graph) => " · graph",
+                None => "",
+            };
             let _ = write!(
                 row,
-                " {marker} {index}  {label}",
+                " {marker} {number}  {label}{mode}",
                 marker = marker(panels, index),
-                label = label,
+                number = index + 1,
+                label = panel.label(),
             );
         }
         let style = if index == selected {
@@ -221,20 +208,19 @@ mod tests {
     #[test]
     fn marker_reflects_panel_state() {
         let mut set = PanelSet::default();
-        // CPU is shown in detail mode by default.
-        assert_eq!(marker(&set, 3), '●');
-        // The graph entry for the same panel is the other mode.
-        assert_eq!(marker(&set, 7), '◐');
-        // Networking is hidden, so both of its entries are empty.
-        assert_eq!(marker(&set, 1), '○');
-        assert_eq!(marker(&set, 5), '○');
+        // CPU is the first row and is shown by default.
+        assert_eq!(marker(&set, 0), '●');
+        // Networking is hidden.
+        assert_eq!(marker(&set, 3), '○');
+        // The style row has no panel marker.
+        assert_eq!(marker(&set, MENU_ENTRIES - 1), ' ');
         // Out-of-range entries have no marker.
         assert_eq!(marker(&set, MENU_ENTRIES), ' ');
 
-        // Switching CPU to graph flips the two markers.
         set.toggle(Panel::Cpu, crate::layout::Mode::Graph);
-        assert_eq!(marker(&set, 3), '◐');
-        assert_eq!(marker(&set, 7), '●');
+        assert_eq!(marker(&set, 0), '●', "shown in graph is still filled");
+        set.toggle(Panel::Cpu, crate::layout::Mode::Graph);
+        assert_eq!(marker(&set, 0), '○', "hidden after toggling off");
     }
 
     #[test]
@@ -264,10 +250,11 @@ mod tests {
         draw_menu(&mut terminal, Rect::new(0, 0, 60, 20), 1.0);
         let text = screen_text(&terminal);
         assert!(text.contains("MENU"));
+        assert!(text.contains("CPU"));
         assert!(text.contains("Process"));
-        assert!(text.contains("Graph: RAM"));
+        assert!(text.contains("RAM"));
         assert!(text.contains("Graph style: braille"));
-        assert!(text.contains("g style"));
+        assert!(text.contains("left/right mode"));
         assert!(text.contains("up/down select"));
         assert!(text.contains("500ms"));
         assert!(text.contains("Nord"));

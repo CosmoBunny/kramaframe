@@ -247,27 +247,28 @@ fn render_search(buf: &mut Buffer, inner: Rect, app: &App, theme: &Theme) {
         }
         let chars: Vec<char> = app.search_query().chars().collect();
         let cursor = app.search_cursor().min(chars.len());
+        // The line cursor is its own cell inserted at the caret, so the
+        // character under it stays visible and shifts one cell right.
+        let mut display: Vec<char> = Vec::with_capacity(chars.len() + 1);
+        display.extend_from_slice(&chars[..cursor]);
+        display.push('│');
+        display.extend_from_slice(&chars[cursor..]);
         // Scroll just enough to keep the caret inside the container.
-        let scroll = cursor.saturating_sub(max.saturating_sub(1));
+        let scroll = (cursor + 1).saturating_sub(max);
         let text_style = Style::default()
             .fg(blend(theme.surface, theme.text, alpha))
             .bg(theme.surface);
-        for (offset, ch) in chars.iter().skip(scroll).take(max).enumerate() {
+        for (offset, ch) in display.iter().skip(scroll).take(max).enumerate() {
             let cell = &mut buf[(rect.x + 1 + offset as u16, rect.y)];
             cell.set_symbol(&ch.to_string());
-            cell.set_style(text_style);
-        }
-
-        let cursor_col = cursor.saturating_sub(scroll);
-        if cursor_col < max {
-            let cell = &mut buf[(rect.x + 1 + cursor_col as u16, rect.y)];
-            // The cell already holds the character under the caret, or stays
-            // a blank block when the caret sits at the end of the query.
-            cell.set_style(
+            let caret = scroll + offset == cursor;
+            cell.set_style(if caret {
                 Style::default()
-                    .fg(blend(theme.surface, theme.background, alpha))
-                    .bg(blend(theme.surface, theme.text, alpha)),
-            );
+                    .fg(blend(theme.surface, theme.text, alpha))
+                    .bg(theme.surface)
+            } else {
+                text_style
+            });
         }
         return;
     }
@@ -416,7 +417,7 @@ mod tests {
     }
 
     #[test]
-    fn search_reveals_text_with_an_inverted_block_cursor() {
+    fn search_reveals_text_with_a_line_cursor() {
         let processes = vec![process(1, "alpha", 1.0, 10, 'R')];
         let mut app = app(processes);
         app.resize(Rect::new(0, 0, 80, 12));
@@ -429,7 +430,8 @@ mod tests {
         }
         let text = render_to_string(&app, 80, 12);
         assert!(text.contains('▏'), "finished wipe keeps the left edge");
-        assert!(!text.contains('_'), "the underline placeholder is gone");
+        assert!(text.contains('│'), "empty query shows the line cursor");
+        assert!(!text.contains('_'), "no underline placeholder");
         assert!(text.contains("alpha"), "the table keeps rendering");
 
         // Type into the open field, then move the caret left one cell.
@@ -450,17 +452,19 @@ mod tests {
             .unwrap();
         let buf = terminal.backend().buffer();
         let theme = &crate::theme::THEMES[0];
-        // Search row: edge at x 58, content from x 59; caret is after "al".
+        // Search row: edge at x 58, content from x 59. With the caret after
+        // "al" the display is "al│p".
         assert_eq!(buf[(58, 10)].symbol(), "▏");
         assert_eq!(buf[(59, 10)].symbol(), "a");
-        assert_eq!(buf[(59, 10)].fg, theme.text);
+        assert_eq!(buf[(60, 10)].symbol(), "l");
+        assert_eq!(buf[(61, 10)].symbol(), "│", "line cursor at the caret");
+        assert_eq!(buf[(62, 10)].symbol(), "p", "text after the caret shifts");
+        assert_eq!(buf[(61, 10)].fg, theme.text);
+        assert_eq!(buf[(61, 10)].bg, theme.surface, "no inverted block");
         assert!(
             !buf[(59, 10)].modifier.contains(Modifier::UNDERLINED),
             "text is no longer underlined"
         );
-        assert_eq!(buf[(61, 10)].bg, theme.text, "block caret sits on 'p'");
-        assert_eq!(buf[(61, 10)].symbol(), "p");
-        assert_eq!(buf[(61, 10)].fg, theme.background);
     }
 
     #[test]

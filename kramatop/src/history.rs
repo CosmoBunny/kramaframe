@@ -258,6 +258,11 @@ pub struct History {
     pub net_rx: Series,
     pub net_tx: Series,
     pub gpu: Series,
+    /// Aggregate disk read/write throughput in bytes per second.
+    pub disk_read: Series,
+    pub disk_write: Series,
+    /// Used fraction of the mount selected in the disk panel.
+    pub disk_used: Series,
     /// Total memory, needed to turn the cached ratio into a gibibyte range.
     ram_total: u64,
     // Axis ranges are recomputed once per push, never per frame.
@@ -268,6 +273,8 @@ pub struct History {
     range_cached: Range,
     range_net: Range,
     range_gpu: Range,
+    range_disk_io: Range,
+    range_disk_used: Range,
     /// Incremented on every push, so the renderer can tell when the graphs
     /// have new data even if the quantized snapshot values did not change.
     generation: u64,
@@ -293,6 +300,9 @@ impl History {
             net_rx: Series::default(),
             net_tx: Series::default(),
             gpu: Series::default(),
+            disk_read: Series::default(),
+            disk_write: Series::default(),
+            disk_used: Series::default(),
             ram_total: 0,
             range_cpu: Range::ZERO,
             range_temp: Range::ZERO,
@@ -301,6 +311,8 @@ impl History {
             range_cached: Range::ZERO,
             range_net: Range::ZERO,
             range_gpu: Range::ZERO,
+            range_disk_io: Range::ZERO,
+            range_disk_used: Range::ZERO,
             clock: 0,
             generation: 0,
             plot_cache: RefCell::new(vec![None; PLOT_CACHE_SLOTS]),
@@ -347,6 +359,8 @@ impl History {
         self.net_rx.push_at(snapshot.net.rx_rate, now_ms);
         self.net_tx.push_at(snapshot.net.tx_rate, now_ms);
         self.gpu.push_at(snapshot.gpu.usage.unwrap_or(0.0), now_ms);
+        self.disk_read.push_at(snapshot.disk.read_rate, now_ms);
+        self.disk_write.push_at(snapshot.disk.write_rate, now_ms);
         self.recompute_ranges();
         self.generation = self.generation.wrapping_add(1);
     }
@@ -381,6 +395,27 @@ impl History {
             min: 0.0,
             max: self.net_rx.max().max(self.net_tx.max()).max(NET_FLOOR),
         };
+
+        self.range_disk_io = Range {
+            min: 0.0,
+            max: self.disk_read.max().max(self.disk_write.max()).max(1.0),
+        };
+        self.range_disk_used = percent_range(&self.disk_used);
+    }
+
+    /// Pushes the used fraction of the selected mount onto its own series.
+    /// Called by the app right after [`push_at`](Self::push_at).
+    pub fn push_disk_usage(&mut self, value: f32, now_ms: u64) {
+        self.disk_used.push_at(value.clamp(0.0, 1.0), now_ms);
+        self.range_disk_used = percent_range(&self.disk_used);
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// Drops the usage history when the selected mount changes.
+    pub fn reset_disk_usage(&mut self) {
+        self.disk_used = Series::default();
+        self.range_disk_used = Range::ZERO;
+        self.generation = self.generation.wrapping_add(1);
     }
 
     pub fn cpu_range(&self) -> Range {
@@ -413,6 +448,16 @@ impl History {
 
     pub fn gpu_range(&self) -> Range {
         self.range_gpu
+    }
+
+    /// Disk I/O range in bytes per second.
+    pub fn disk_io_range(&self) -> Range {
+        self.range_disk_io
+    }
+
+    /// Disk usage range in percent.
+    pub fn disk_used_range(&self) -> Range {
+        self.range_disk_used
     }
 
     /// Total memory in bytes, for converting cached fractions to gibibytes.
