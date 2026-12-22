@@ -57,7 +57,7 @@ cargo build --release -p kramatop
 | `Enter` | Run the focused panel's action (detail/graph toggle, or menu for processes). |
 | `r` | Reset the layout to the balanced default tiling. |
 | Mouse | Click to focus, click `[X]` to close, click `[action]` to toggle, drag borders/corners to resize, drag the body onto another panel to swap. |
-| `Alt+F` | Search processes (name or PID); press it again to reverse the wipe. `←`/`→` (or `Home`/`End`) move the caret, `Backspace`/`Delete` edit at it. Closing the field (`Enter`, `Esc`, `Alt+F` again or moving focus) clears the filter. |
+| `Alt+F` | Open the process search (name or PID); press it again to close it while keeping the filter, so the results can be selected. `←`/`→` (or `Home`/`End`) move the caret, `Backspace`/`Delete` edit at it, `Enter` commits, `Esc` clears. |
 | `P` / `N` / `C` / `M` / `S` | Sort the process table by PID, name, CPU, memory or state; press the same letter again to flip the direction. |
 | `↑`/`↓`, `j`/`k` | Move the process cursor or the disk mount selection (when that panel has focus). |
 | `Space` | Mark or unmark the process under the cursor. |
@@ -99,8 +99,10 @@ field on the panel's bottom row: a fast 0.18 s right-to-left wipe with a
 fractional block edge reveals a gray surface, then the query fades in behind
 a thin line cursor (`│`) with no underline. The caret moves freely through the
 query (`←`/`→`, `Home`/`End`) and edits happen at its position; long queries
-scroll inside the field. The filter matches a name substring or a PID, and
-closing the field clears it automatically. When the table has more rows than
+scroll inside the field. The filter matches a name substring or a PID.
+`Alt+F` (or `Enter`) closes the field and keeps the filter, shown as
+`[filter: …]` on the panel border, so `↑`/`↓` can select among the results;
+`Esc` cancels and clears it. When the table has more rows than
 fit, the panel's right border becomes a scrollbar (`║` track, `█` thumb) with
 no extra column; `↑`/`↓`, `j`/`k` and the mouse wheel scroll the window. `Shift+M` closes
 overlays, and the palette gained `text` and `surface` roles for primary text

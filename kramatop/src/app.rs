@@ -404,7 +404,7 @@ impl App {
             return;
         }
         if self.search_open && panel != Panel::Process {
-            self.close_search();
+            self.close_search(true);
         }
         self.animator.toggle_focus(self.focused, false);
         self.animator.toggle_focus(panel, true);
@@ -441,22 +441,23 @@ impl App {
         self.handle_key(key.code);
     }
 
-    /// Search input events. `Enter`, `Esc`, `Shift+M` and `Alt+F` all close
-    /// the field and clear the filter.
+    /// Search input events. `Alt+F` toggles the field closed and keeps the
+    /// filter so the results can be selected; `Enter` commits the same way.
+    /// `Esc` and `Shift+M` cancel and clear it.
     fn handle_search_key(&mut self, key: &KeyEvent) {
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         if alt && matches!(key.code, KeyCode::Char('f') | KeyCode::Char('F')) {
-            self.close_search();
+            self.close_search(false);
             return;
         }
         if shift && matches!(key.code, KeyCode::Char('m') | KeyCode::Char('M')) {
-            self.close_search();
+            self.close_search(true);
             return;
         }
         match key.code {
-            KeyCode::Esc => self.close_search(),
-            KeyCode::Enter => self.close_search(),
+            KeyCode::Esc => self.close_search(true),
+            KeyCode::Enter => self.close_search(false),
             KeyCode::Left => {
                 self.search_cursor = self.search_cursor.saturating_sub(1);
             }
@@ -767,7 +768,7 @@ impl App {
             self.ensure_focus();
         }
         if !self.panels.is_shown(Panel::Process) && self.search_open {
-            self.close_search();
+            self.close_search(true);
         }
     }
 
@@ -1408,10 +1409,13 @@ impl App {
         self.animator.toggle_search(true);
     }
 
-    /// Closes the field and clears the filter so the full table returns.
-    fn close_search(&mut self) {
-        self.process_query.clear();
-        self.search_cursor = 0;
+    /// Closes the field. `clear` drops the filter text (cancel); otherwise
+    /// the query stays applied so the table can select among the results.
+    fn close_search(&mut self, clear: bool) {
+        if clear {
+            self.process_query.clear();
+            self.search_cursor = 0;
+        }
         self.search_open = false;
         self.animator.toggle_search(false);
         self.clamp_process_cursor();
@@ -2217,21 +2221,27 @@ mod tests {
 
         app.handle_key_event(key(KeyCode::Enter, KeyModifiers::NONE));
         assert!(!app.search_open());
-        assert_eq!(app.search_query(), "", "Enter clears the filter");
-        assert_eq!(app.visible_processes().len(), 3);
+        assert_eq!(app.search_query(), "proc1", "Enter commits the filter");
+        assert_eq!(app.visible_processes().len(), 1);
 
+        // Reopen with the query intact, then cancel with Esc.
         app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::ALT));
-        type_text(&mut app, "proc1");
+        assert_eq!(app.search_query(), "proc1");
         app.handle_key_event(key(KeyCode::Esc, KeyModifiers::NONE));
         assert!(!app.search_open());
         assert_eq!(app.search_query(), "", "Esc clears the filter");
         assert_eq!(app.visible_processes().len(), 3);
 
+        // Alt+F toggles the field closed but keeps the filter, so the table
+        // can still be navigated among the results.
         app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::ALT));
         type_text(&mut app, "proc1");
         app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::ALT));
         assert!(!app.search_open());
-        assert_eq!(app.search_query(), "", "Alt+F toggle clears too");
+        assert_eq!(app.search_query(), "proc1", "Alt+F keeps the filter");
+        assert_eq!(app.visible_processes().len(), 1);
+        app.handle_key_event(key(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(app.process_cursor(), 0);
     }
 
     #[test]

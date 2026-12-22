@@ -89,13 +89,24 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         return;
     }
 
-    let inner = frame::render(
+    // A committed filter stays visible on the bottom border while the search
+    // field is closed, so the table can be navigated among the results.
+    let footer = (!app.search_open() && !app.search_query().is_empty())
+        .then(|| format!("filter: {}", app.search_query()));
+    let action = app.action_label(Panel::Process);
+    let mut actions = [""; 1];
+    let count = usize::from(action.is_some());
+    if let Some(label) = action {
+        actions[0] = label;
+    }
+    let inner = frame::render_full(
         f.buffer_mut(),
         area,
         "PROCESSES",
         app.focused_panel() == Panel::Process,
         app.focus_progress(Panel::Process),
-        app.action_label(Panel::Process),
+        footer.as_deref(),
+        &actions[..count],
         theme,
     );
     if inner.width == 0 || inner.height == 0 {
@@ -468,7 +479,7 @@ mod tests {
     }
 
     #[test]
-    fn closing_the_search_bar_clears_the_filter() {
+    fn committing_the_search_bar_keeps_the_filter_for_selection() {
         let processes = vec![
             process(1, "alpha", 2.0, 10, 'R'),
             process(2, "beta", 1.0, 20, 'S'),
@@ -492,11 +503,23 @@ mod tests {
             ratatui::crossterm::event::KeyCode::Enter,
             ratatui::crossterm::event::KeyModifiers::NONE,
         ));
-        assert_eq!(app.search_query(), "");
+        assert_eq!(app.search_query(), "alp");
         let text = render_to_string(&app, 80, 12);
         assert!(text.contains("alpha"));
-        assert!(text.contains("beta"), "the full table is back");
-        assert!(!text.contains("filter:"));
+        assert!(!text.contains("beta"), "the filter is still applied");
+        assert!(text.contains("filter: alp"), "the filter is shown:\n{text}");
+
+        // Alt+F also closes while keeping the query.
+        app.handle_key_event(ratatui::crossterm::event::KeyEvent::new(
+            ratatui::crossterm::event::KeyCode::Char('f'),
+            ratatui::crossterm::event::KeyModifiers::ALT,
+        ));
+        app.handle_key_event(ratatui::crossterm::event::KeyEvent::new(
+            ratatui::crossterm::event::KeyCode::Char('f'),
+            ratatui::crossterm::event::KeyModifiers::ALT,
+        ));
+        assert!(!app.search_open());
+        assert_eq!(app.search_query(), "alp");
     }
 
     #[test]
