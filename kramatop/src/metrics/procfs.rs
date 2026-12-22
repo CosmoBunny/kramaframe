@@ -145,6 +145,8 @@ pub struct Procfs {
     cached_processes: Vec<ProcessInfo>,
     /// Rows the process panel can show, set by the UI.
     process_rows: usize,
+    /// CPU model name, read once from `/proc/cpuinfo`.
+    cpu_model: String,
     /// Smoothed activeness history per pid.
     activity: HashMap<u32, Activity>,
 }
@@ -168,6 +170,7 @@ impl Procfs {
             process_total_delta: 0,
             cached_processes: Vec::new(),
             process_rows: MAX_PROCESSES,
+            cpu_model: parse_cpuinfo_model(&read_file(PROC_CPUINFO)),
             activity: HashMap::new(),
         }
     }
@@ -211,6 +214,7 @@ impl Procfs {
             total,
             cores: core_usage,
             frequency_mhz: parse_cpuinfo_mhz(&read_file(PROC_CPUINFO)),
+            model: self.cpu_model.clone(),
             temp_c: sample_temp(),
         }
     }
@@ -579,6 +583,19 @@ fn parse_proc_stat(content: &str) -> (Option<CpuTimes>, Vec<CpuTimes>) {
 }
 
 /// First `cpu MHz` entry of `/proc/cpuinfo`, rounded down; 0 when absent.
+/// Reads the first `model name` line from `/proc/cpuinfo`.
+fn parse_cpuinfo_model(content: &str) -> String {
+    for line in content.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        if key.trim() == "model name" {
+            return value.trim().to_string();
+        }
+    }
+    String::new()
+}
+
 fn parse_cpuinfo_mhz(content: &str) -> u32 {
     for line in content.lines() {
         let Some((key, value)) = line.split_once(':') else {

@@ -12,7 +12,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 
-fn format_freq(mhz: u32) -> String {
+pub(crate) fn format_freq(mhz: u32) -> String {
     if mhz >= 1_000 {
         format!("{:.2} GHz", mhz as f32 / 1_000.0)
     } else {
@@ -212,6 +212,7 @@ mod tests {
                 total: 0.5,
                 cores: vec![0.5; 64],
                 frequency_mhz: 2_400,
+                model: String::new(),
                 temp_c: None,
             },
             ..SystemSnapshot::default()
@@ -227,6 +228,7 @@ mod tests {
                 total: 1.0,
                 cores: vec![1.0],
                 frequency_mhz: 0,
+                model: String::new(),
                 temp_c: None,
             },
             ..SystemSnapshot::default()
@@ -251,6 +253,7 @@ mod tests {
                 total: 1.0,
                 cores: vec![1.0],
                 frequency_mhz: 0,
+                model: String::new(),
                 temp_c: None,
             },
             ..SystemSnapshot::default()

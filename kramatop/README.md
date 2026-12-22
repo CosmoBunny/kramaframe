@@ -48,6 +48,7 @@ cargo build --release -p kramatop
 | `t` | Cycle theme. |
 | `g` | Run the focused panel's action (the shortcut letter shown on its button). |
 | `G` | Cycle graph style (braille, eighths, quadrants, legacy). |
+| `f` | On the focused CPU graph, swap the lower half between package temperature and clock speed. |
 | `Alt`+arrows | Move focus to the nearest panel in that direction. |
 | `Alt+O` | Rotate the focused panel's split when both sides are nearly equal in area. |
 | `Shift`+arrows | Move the named border one cell; if it is pinned, the opposite shared border moves instead. |
@@ -91,9 +92,12 @@ state letter sets a baseline and relative CPU raises it, so a process climbs
 The CPU graph also carries a small thread box on its right with one line per
 core: the thread index on a light background, a gray-backed cyan usage
 sparkline, then the gray-backed temperature (heat-coloured) and usage. Index
-columns widen evenly for two- and three-digit thread numbers. Total CPU
-percentage sits on the box's top border and the observed temperature range on
-its bottom border.
+columns widen evenly for two- and three-digit thread numbers. The axis
+maximum and current total CPU percentage sit on the box's top border, and the
+observed temperature (or clock) range on its bottom border. The bottom border
+of the panel itself shows the short CPU model and clock speed
+(`[i5-4210U @ 2.70 GHz]`) on the left and `[freq]` / `[detail]` buttons on the
+right; `f` swaps the lower graph between temperature and clock speed.
 
 Memory sizes and network rates use `K`/`M`/`G`/`T` units instead of
 `KiB`/`MiB` suffixes. Summary labels keep aligned columns (`43.4    K`) while

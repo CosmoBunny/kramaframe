@@ -31,6 +31,36 @@ pub fn render(
     action: Option<&str>,
     theme: &Theme,
 ) -> Rect {
+    let mut actions = [""; 1];
+    let count = usize::from(action.is_some());
+    if let Some(label) = action {
+        actions[0] = label;
+    }
+    render_full(
+        buf,
+        rect,
+        title,
+        focused,
+        focus,
+        None,
+        &actions[..count],
+        theme,
+    )
+}
+
+/// Like [`render`], with an optional bracketed footer label on the left of
+/// the bottom border and any number of action buttons on its right.
+#[allow(clippy::too_many_arguments)]
+pub fn render_full(
+    buf: &mut Buffer,
+    rect: Rect,
+    title: &str,
+    focused: bool,
+    focus: f32,
+    footer: Option<&str>,
+    actions: &[&str],
+    theme: &Theme,
+) -> Rect {
     let rect = rect.intersection(buf.area);
     if rect.width == 0 || rect.height == 0 {
         return Rect::default();
@@ -52,8 +82,11 @@ pub fn render(
     let right = rect.right();
     let bottom = rect.bottom();
     let close = close_rect(rect).filter(|_| rect.height >= 2);
-    let action_rect =
-        action.and_then(|label| action_rect(rect, label).filter(|_| rect.height >= 2));
+    let buttons = if rect.height >= 2 {
+        action_rects(rect, actions)
+    } else {
+        Vec::new()
+    };
 
     // Top border with title and close button.
     let top_end = match close {
@@ -137,16 +170,55 @@ pub fn render(
         }
     }
 
-    let bottom_end = match action_rect {
-        Some(button) => button.x,
-        None => right.saturating_sub(1),
-    };
+    let buttons_start = buttons
+        .first()
+        .map(|(_, button)| button.x)
+        .unwrap_or(right.saturating_sub(1));
     put(buf, rect.x, bottom.saturating_sub(1), "└", border);
-    for x in (rect.x + 1)..bottom_end {
+    for x in (rect.x + 1)..buttons_start {
         put(buf, x, bottom.saturating_sub(1), "─", border);
     }
     put(buf, right - 1, bottom.saturating_sub(1), "┘", border);
-    if let (Some(button), Some(label)) = (action_rect, action) {
+
+    // Footer label on the left of the bottom border: `└[model]────`.
+    if let Some(label) = footer
+        && !label.is_empty()
+        && rect.width >= 4
+    {
+        let x = rect.x + 1;
+        let available = buttons_start.saturating_sub(x);
+        if available > 0 {
+            let text = format!("[{label}]");
+            let clipped = clip(&text, available as usize);
+            for (index, ch) in clipped.chars().enumerate() {
+                let style = if ch == '[' || ch == ']' {
+                    border
+                } else {
+                    Style::default().fg(theme.muted)
+                };
+                put_char(buf, x + index as u16, bottom.saturating_sub(1), ch, style);
+            }
+        }
+    }
+
+    // One `─` between neighbouring action buttons.
+    for pair in buttons.windows(2) {
+        let (_, left) = pair[0];
+        let (_, right_button) = pair[1];
+        let _ = left;
+        put(
+            buf,
+            right_button.x.saturating_sub(1),
+            bottom.saturating_sub(1),
+            "─",
+            border,
+        );
+    }
+
+    for (index, button) in &buttons {
+        let Some(label) = actions.get(*index) else {
+            continue;
+        };
         let text = format!("[{label}]");
         let last = text.chars().count().saturating_sub(1);
         for (index, ch) in text.chars().enumerate() {
@@ -188,18 +260,40 @@ pub fn close_rect(rect: Rect) -> Option<Rect> {
     })
 }
 
-/// Hit area of the `[label]` action button, when it is drawn.
-pub fn action_rect(rect: Rect, label: &str) -> Option<Rect> {
-    let width = label.chars().count() as u16 + 2;
-    if rect.width < width + 4 || rect.height < 2 {
-        return None;
+/// Hit areas of the bottom-border action buttons, laid out from the right
+/// with one `─` separator between neighbours.
+pub fn action_rects(rect: Rect, actions: &[&str]) -> Vec<(usize, Rect)> {
+    let mut out = Vec::new();
+    if rect.height < 2 {
+        return out;
     }
-    Some(Rect {
-        x: rect.right() - 1 - width,
-        y: rect.bottom() - 1,
-        width,
-        height: 1,
-    })
+    let mut right = rect.right().saturating_sub(1);
+    for (index, label) in actions.iter().enumerate().rev() {
+        let width = label.chars().count() as u16 + 2;
+        let Some(x) = right.checked_sub(width) else {
+            break;
+        };
+        if x < rect.x.saturating_add(3) {
+            break;
+        }
+        out.push((
+            index,
+            Rect {
+                x,
+                y: rect.bottom() - 1,
+                width,
+                height: 1,
+            },
+        ));
+        right = x.saturating_sub(1);
+    }
+    out.reverse();
+    out
+}
+
+/// Hit area of a single `[label]` action button, when it is drawn.
+pub fn action_rect(rect: Rect, label: &str) -> Option<Rect> {
+    action_rects(rect, &[label]).first().map(|(_, rect)| *rect)
 }
 
 /// Writes one character without building a temporary string.

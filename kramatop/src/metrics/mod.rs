@@ -10,6 +10,8 @@ pub struct CpuSnapshot {
     pub total: f32,
     pub cores: Vec<f32>,
     pub frequency_mhz: u32,
+    /// CPU model name from `/proc/cpuinfo`, when available.
+    pub model: String,
     /// Package temperature in degrees Celsius, when readable.
     pub temp_c: Option<f32>,
 }

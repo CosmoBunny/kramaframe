@@ -70,24 +70,46 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme, kind: GraphKi
     let history = app.history();
     let style = app.graph_style();
     let snapshot = app.snapshot();
+    let freq_view = app.cpu_freq_view();
+    let focused = app.focused_panel() == panel;
+    let focus = app.focus_progress(panel);
 
     let buf = f.buffer_mut();
-    let inner = frame::render(
-        buf,
-        area,
-        kind.title(),
-        app.focused_panel() == panel,
-        app.focus_progress(panel),
-        app.action_label(panel),
-        theme,
-    );
+    let footer = if kind == GraphKind::Cpu {
+        cpu_footer(snapshot)
+    } else {
+        None
+    };
+    let inner = if kind == GraphKind::Cpu {
+        let actions = ["freq", "detail"];
+        frame::render_full(
+            buf,
+            area,
+            kind.title(),
+            focused,
+            focus,
+            footer.as_deref(),
+            &actions,
+            theme,
+        )
+    } else {
+        frame::render(
+            buf,
+            area,
+            kind.title(),
+            focused,
+            focus,
+            app.action_label(panel),
+            theme,
+        )
+    };
     if inner.width == 0 || inner.height == 0 {
         return;
     }
 
     // Graphs only change when a sample is pushed (or the panel, style or
     // theme changes). Animation frames reuse the last rendered plot.
-    let key = plot_key(history, kind, inner, style, theme);
+    let key = plot_key(history, kind, inner, style, theme, freq_view);
     let cached = history.cached_plot(key, |cached| {
         if let Some(cached) = cached {
             blit(buf, cached, inner);
@@ -96,15 +118,37 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme, kind: GraphKi
             false
         }
     });
-    if cached {
-        return;
+    if !cached {
+        let local = Rect::new(0, 0, inner.width, inner.height);
+        let mut scratch = Buffer::empty(local);
+        render_content(
+            &mut scratch,
+            local,
+            theme,
+            kind,
+            history,
+            style,
+            snapshot,
+            freq_view,
+        );
+        history.store_plot(key, scratch.clone());
+        blit(buf, &scratch, inner);
     }
 
-    let local = Rect::new(0, 0, inner.width, inner.height);
-    let mut scratch = Buffer::empty(local);
-    render_content(&mut scratch, local, theme, kind, history, style, snapshot);
-    history.store_plot(key, scratch.clone());
-    blit(buf, &scratch, inner);
+    // The CPU thread box shares the panel's right border, so its corner
+    // rows end in tees on that border instead of a second vertical line.
+    if kind == GraphKind::Cpu
+        && let Some(box_rect) = thread_layout(inner, history.cores.len()).area
+    {
+        let color = if focused || focus > 0.01 {
+            theme.accent
+        } else {
+            theme.dim
+        };
+        let style = Style::default().fg(color);
+        put_glyph(buf, inner.right(), box_rect.y, '┤', style);
+        put_glyph(buf, inner.right(), box_rect.bottom() - 1, '┤', style);
+    }
 }
 
 /// Copies a locally rendered plot into the frame buffer at `at`.
@@ -127,6 +171,7 @@ fn plot_key(
     inner: Rect,
     style: crate::config::GraphStyle,
     theme: &Theme,
+    freq_view: bool,
 ) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     let mut mix = |value: u64| {
@@ -147,6 +192,7 @@ fn plot_key(
     }
     mix(kind as u64);
     mix(style as u64);
+    mix(u64::from(freq_view));
     mix(u64::from(inner.x));
     mix(u64::from(inner.y));
     mix(u64::from(inner.width));
@@ -177,27 +223,38 @@ fn render_content(
     history: &History,
     style: crate::config::GraphStyle,
     snapshot: &crate::metrics::SystemSnapshot,
+    freq_view: bool,
 ) {
     match kind {
         GraphKind::Cpu => {
-            // Upper half: total + per-core usage. Lower half: package temp.
+            // Upper half: total + per-core usage. Lower half: package temp
+            // (or clock speed while the `freq` button is active).
             let cpu_range = history.cpu_range();
             let temp_range = history.temp_range();
+            let freq_range = history.freq_range();
             let show_temp = temp_range.max > 0.0 && inner.height >= 5;
+            let show_freq = freq_view && freq_range.max > 0.0 && inner.height >= 5;
+            let show_lower = show_temp || show_freq;
 
             // A per-thread box on the right; the graph keeps the rest.
             let threads = thread_layout(inner, history.cores.len());
-            let left_top = percent_label(cpu_range.max);
-            let plot = draw_axes(
-                buf,
-                threads.graph,
-                [left_top.as_str(), "0%", "", ""],
-                theme.accent,
-                theme.secondary,
-                theme.dim,
-            );
+            let plot = if threads.area.is_some() {
+                // With the box the axis maximum lives in its top border,
+                // leaving the full width for the waveform.
+                threads.graph
+            } else {
+                let left_top = percent_label(cpu_range.max);
+                draw_axes(
+                    buf,
+                    threads.graph,
+                    [left_top.as_str(), "0%", "", ""],
+                    theme.accent,
+                    theme.secondary,
+                    theme.dim,
+                )
+            };
 
-            let (top, bottom) = if show_temp {
+            let (top, bottom) = if show_lower {
                 halves(plot)
             } else {
                 (plot, Rect::default())
@@ -226,26 +283,48 @@ fn render_content(
                 false,
             );
 
-            if show_temp && bottom.height > 0 {
-                let temp_columns = cell_columns(&history.cpu_temp, bottom, style);
-                let color = heat_color(last(&history.cpu_temp) * 100.0);
-                let temp = [line_from(&temp_columns, color, theme)];
-                graph::render_ranged(
-                    buf,
-                    bottom,
-                    &temp,
-                    temp_range.min / 100.0,
-                    (temp_range.max / 100.0).max(0.01),
-                    style,
-                    true,
-                );
+            if show_lower && bottom.height > 0 {
+                if show_freq {
+                    let freq_columns = cell_columns(&history.cpu_freq, bottom, style);
+                    let freq = [line_from(&freq_columns, theme.accent, theme)];
+                    graph::render_ranged(
+                        buf,
+                        bottom,
+                        &freq,
+                        freq_range.min,
+                        freq_range.max.max(1.0),
+                        style,
+                        true,
+                    );
+                } else {
+                    let temp_columns = cell_columns(&history.cpu_temp, bottom, style);
+                    let color = heat_color(last(&history.cpu_temp) * 100.0);
+                    let temp = [line_from(&temp_columns, color, theme)];
+                    graph::render_ranged(
+                        buf,
+                        bottom,
+                        &temp,
+                        temp_range.min / 100.0,
+                        (temp_range.max / 100.0).max(0.01),
+                        style,
+                        true,
+                    );
+                }
             }
 
             if let Some(area) = threads.area {
-                draw_threads(buf, area, &threads, history, snapshot, temp_range, theme);
+                draw_threads(
+                    buf, area, &threads, history, snapshot, cpu_range, temp_range, freq_range,
+                    freq_view, theme,
+                );
             } else {
                 let mut value = Label::new();
-                let _ = write!(value, "{:.0}%", last(&history.cpu) * 100.0);
+                let _ = write!(
+                    value,
+                    "{:.0}%|{:.0}%",
+                    cpu_range.max,
+                    last(&history.cpu) * 100.0
+                );
                 if let Some(temp) = snapshot.cpu.temp_c {
                     let _ = write!(value, " {temp:.0}°C");
                 }
@@ -442,11 +521,15 @@ fn digits(value: usize) -> usize {
     digits
 }
 
+/// Sparkline width inside one thread row.
+const THREAD_SPARK_WIDTH: usize = 8;
+
 /// Geometry of the compact CPU thread box.
 struct ThreadBox {
     /// Area left for the graph.
     graph: Rect,
-    /// The box itself, when there is room for it.
+    /// The box itself, when there is room for it. Its right border is the
+    /// panel's right border, drawn as tees by the caller.
     area: Option<Rect>,
     index_width: usize,
     spark_width: usize,
@@ -456,15 +539,13 @@ struct ThreadBox {
 /// grows one row per thread, so the graph keeps the full height.
 fn thread_layout(inner: Rect, count: usize) -> ThreadBox {
     let index_width = digits(count.saturating_sub(1));
-    let spark_width = 7;
-    // index + sparkline + temp + usage, with one space between the groups.
-    let content = index_width + spark_width + 10;
-    let box_width = content as u16 + 2;
+    let spark_width = THREAD_SPARK_WIDTH;
+    // left border + index + sparkline + separator + temp + usage + trailing
+    let content = index_width + spark_width + 1 + 4 + 4 + 1;
+    let box_width = content as u16 + 1;
     let rows = count.min(inner.height.saturating_sub(2) as usize);
-    let fits = count > 0
-        && rows > 0
-        && inner.height >= 4
-        && inner.width >= box_width + 1 + MIN_GRAPH_WIDTH;
+    let fits =
+        count > 0 && rows > 0 && inner.height >= 4 && inner.width >= box_width + MIN_GRAPH_WIDTH;
     if !fits {
         return ThreadBox {
             graph: inner,
@@ -473,14 +554,15 @@ fn thread_layout(inner: Rect, count: usize) -> ThreadBox {
             spark_width,
         };
     }
+    let graph_width = inner.width - box_width;
     let area = Rect {
-        x: inner.right() - box_width,
+        x: inner.x + graph_width,
         y: inner.y,
         width: box_width,
         height: rows as u16 + 2,
     };
     let graph = Rect {
-        width: inner.width - box_width - 1,
+        width: graph_width,
         ..inner
     };
     ThreadBox {
@@ -491,16 +573,20 @@ fn thread_layout(inner: Rect, count: usize) -> ThreadBox {
     }
 }
 
-/// Draws the thread box: total usage on the top border, temperature range on
-/// the bottom border, then one row per thread with the index, a usage
-/// sparkline and the current temperature and usage.
+/// Draws the thread box: axis max and current usage on the top border,
+/// temperature (or clock) range on the bottom border, then one row per
+/// thread with the index, a usage sparkline and the temperature and usage.
+#[allow(clippy::too_many_arguments)]
 fn draw_threads(
     buf: &mut Buffer,
     area: Rect,
     layout: &ThreadBox,
     history: &History,
     snapshot: &crate::metrics::SystemSnapshot,
+    cpu_range: crate::history::Range,
     temp_range: crate::history::Range,
+    freq_range: crate::history::Range,
+    freq_view: bool,
     theme: &Theme,
 ) {
     if area.width < 4 || area.height < 3 {
@@ -515,25 +601,45 @@ fn draw_threads(
     }
     for y in area.y..bottom {
         put_glyph(buf, area.x, y, '│', border);
-        put_glyph(buf, right - 1, y, '│', border);
     }
     put_glyph(buf, area.x, area.y, '┌', border);
-    put_glyph(buf, right - 1, area.y, '┐', border);
     put_glyph(buf, area.x, bottom - 1, '└', border);
-    put_glyph(buf, right - 1, bottom - 1, '┘', border);
 
-    let mut total = Label::new();
-    let _ = write!(total, "{:.0}%", last(&history.cpu) * 100.0);
-    draw_box_label(buf, area, 0, total.as_str(), theme.accent);
+    let mut top_label = Label::new();
+    let _ = write!(
+        top_label,
+        "{:.0}%|{:.0}%",
+        cpu_range.max,
+        last(&history.cpu) * 100.0
+    );
+    draw_box_label(buf, area, 0, top_label.as_str(), theme.accent);
 
-    if snapshot.cpu.temp_c.is_some() && temp_range.max > 0.0 {
-        let mut range = Label::new();
-        let _ = write!(range, "{:.0}-{:.0}℃", temp_range.min, temp_range.max);
-        draw_box_label(buf, area, area.height - 1, range.as_str(), theme.secondary);
+    let mut range_label = Label::new();
+    if freq_view && freq_range.max > 0.0 {
+        let _ = write!(
+            range_label,
+            " {:.0} -{:.0}MHz ",
+            freq_range.min, freq_range.max
+        );
+    } else if snapshot.cpu.temp_c.is_some() && temp_range.max > 0.0 {
+        let _ = write!(
+            range_label,
+            " {:.0} -{:.0}℃ ",
+            temp_range.min, temp_range.max
+        );
     }
+    draw_box_label(
+        buf,
+        area,
+        area.height - 1,
+        range_label.as_str(),
+        theme.muted,
+    );
 
     let gray = subtle_bg(theme);
+    let gray_space = Style::default().bg(gray);
     let usage_style = Style::default().fg(theme.accent).bg(gray);
+    let sep_style = Style::default().fg(theme.muted).bg(gray);
     let temp_style = Style::default()
         .fg(heat_color(snapshot.cpu.temp_c.unwrap_or(0.0)))
         .bg(gray);
@@ -542,31 +648,40 @@ fn draw_threads(
         .bg(Color::Rgb(230, 230, 230));
 
     let rows = area.height.saturating_sub(2) as usize;
+    let content_start = area.x + 1;
+    let gray_start = content_start + layout.index_width as u16;
     for (index, series) in history.cores.iter().take(rows).enumerate() {
         let y = area.y + 1 + index as u16;
-        let x = area.x + 1;
 
         let mut label = Label::new();
         let _ = write!(label, "{index:>width$}", width = layout.index_width);
-        buf.set_string(x, y, label.as_str(), index_style);
+        buf.set_string(content_start, y, label.as_str(), index_style);
 
-        let spark_x = x + layout.index_width as u16;
+        // One continuous gray band behind the sparkline, separator, labels
+        // and trailing padding so no unpainted gap separates them.
+        for x in gray_start..right {
+            put_glyph(buf, x, y, ' ', gray_space);
+        }
+
         let mut spark = vec![0.0; layout.spark_width];
         series.strip(layout.spark_width, &mut spark);
         for (slot, value) in spark.iter().enumerate() {
             put_glyph(
                 buf,
-                spark_x + slot as u16,
+                gray_start + slot as u16,
                 y,
                 level_glyph(*value),
                 usage_style,
             );
         }
 
-        let temp_x = spark_x + layout.spark_width as u16 + 1;
+        let sep_x = gray_start + layout.spark_width as u16;
+        put_glyph(buf, sep_x, y, '│', sep_style);
+
+        let temp_x = sep_x + 1;
         if let Some(temp) = snapshot.cpu.temp_c {
             let mut label = Label::new();
-            let _ = write!(label, "{temp:>3.0}℃");
+            let _ = write!(label, "{temp:.0}℃");
             buf.set_string(temp_x, y, label.as_str(), temp_style);
         }
 
@@ -577,16 +692,50 @@ fn draw_threads(
     }
 }
 
-/// Writes `─[text]` over a box border row, leaving the corners intact.
+/// Writes `─[text]` over a box border row, leaving the left corner intact.
 fn draw_box_label(buf: &mut Buffer, area: Rect, row: u16, text: &str, color: Color) {
     if area.width < 6 || row >= area.height {
         return;
     }
-    let width = area.width.saturating_sub(2);
+    let width = area.width.saturating_sub(1);
     let mut label = Label::new();
     let _ = write!(label, "─[{text}]");
     let label = clip(label.as_str(), width);
     buf.set_string(area.x + 1, area.y + row, label, Style::default().fg(color));
+}
+
+/// Short model name with the live clock speed for the CPU graph footer, e.g.
+/// `i5-4210U @ 2.70 GHz`.
+fn cpu_footer(snapshot: &crate::metrics::SystemSnapshot) -> Option<String> {
+    let model = short_cpu_model(&snapshot.cpu.model);
+    let freq = snapshot.cpu.frequency_mhz;
+    if model.is_empty() && freq == 0 {
+        return None;
+    }
+    let mut footer = model;
+    if freq > 0 {
+        if !footer.is_empty() {
+            footer.push_str(" @ ");
+        } else {
+            footer.push_str("@ ");
+        }
+        footer.push_str(&crate::ui::cpu::format_freq(freq));
+    }
+    Some(footer)
+}
+
+/// Strips vendor boilerplate and the static base clock from a CPU model name.
+fn short_cpu_model(model: &str) -> String {
+    let mut text = model.trim();
+    if let Some((head, _)) = text.split_once(" CPU @") {
+        text = head.trim();
+    } else if let Some((head, _)) = text.split_once(" @") {
+        text = head.trim();
+    }
+    let text = text.strip_prefix("Intel(R) Core(TM) ").unwrap_or(text);
+    let text = text.strip_prefix("Intel(R) ").unwrap_or(text);
+    let text = text.strip_prefix("AMD ").unwrap_or(text);
+    text.trim().to_string()
 }
 
 /// A slightly raised version of the background, used behind the thread bars.
@@ -1026,17 +1175,23 @@ mod tests {
                 total: 0.5,
                 cores: vec![0.2, 0.8],
                 frequency_mhz: 0,
+                model: String::new(),
                 temp_c: Some(65.0),
             },
             ..SystemSnapshot::default()
         };
         let text = render_to_string(&app(snapshot), 60, 14, GraphKind::Cpu);
         assert!(text.contains("CPU GRAPH"));
-        // Total usage sits on the box's top border, per-thread values inside.
-        assert!(text.contains("[50%]"), "total usage missing:\n{text}");
+        // Axis max and current usage share the box's top border, the full
+        // range sits on its bottom border, and per-thread values inside.
+        assert!(text.contains("%|50%]"), "axis max/current missing:\n{text}");
+        assert!(text.contains("℃ ]"), "temperature range missing:\n{text}");
         assert!(text.contains("65℃"), "thread temperature missing:\n{text}");
         assert!(text.contains("20%"), "thread usage missing:\n{text}");
         assert!(text.contains("80%"), "thread usage missing:\n{text}");
+        // The footer buttons are part of the panel chrome.
+        assert!(text.contains("[freq]"), "freq button missing:\n{text}");
+        assert!(text.contains("[detail]"), "detail button missing:\n{text}");
     }
 
     #[test]
@@ -1046,6 +1201,7 @@ mod tests {
                 total: 0.5,
                 cores: vec![0.2, 0.8],
                 frequency_mhz: 0,
+                model: String::new(),
                 temp_c: Some(65.0),
             },
             ..SystemSnapshot::default()
@@ -1077,7 +1233,7 @@ mod tests {
         assert_eq!(area.right(), inner.right());
         assert_eq!(area.y, inner.y);
         assert_eq!(area.height, 6, "two borders plus one row per thread");
-        assert_eq!(layout.graph.right() + 1, area.x);
+        assert_eq!(layout.graph.right(), area.x);
         assert_eq!(layout.graph.height, inner.height);
         assert!(layout.graph.width >= MIN_GRAPH_WIDTH);
     }
@@ -1137,6 +1293,7 @@ mod tests {
                 area,
                 crate::config::GraphStyle::Braille,
                 theme,
+                false,
             )
         };
         let first = key(&history, area);
@@ -1159,6 +1316,7 @@ mod tests {
                 total: 0.5,
                 cores: vec![0.5],
                 frequency_mhz: 0,
+                model: String::new(),
                 temp_c: Some(60.0),
             },
             memory: MemorySnapshot {
@@ -1231,12 +1389,35 @@ mod tests {
     }
 
     #[test]
+    fn cpu_footer_strips_vendor_boilerplate() {
+        let snapshot = SystemSnapshot {
+            cpu: CpuSnapshot {
+                frequency_mhz: 2700,
+                model: "Intel(R) Core(TM) i5-4210U CPU @ 1.70GHz".into(),
+                ..CpuSnapshot::default()
+            },
+            ..SystemSnapshot::default()
+        };
+        assert_eq!(short_cpu_model(&snapshot.cpu.model), "i5-4210U");
+        assert_eq!(
+            cpu_footer(&snapshot).as_deref(),
+            Some("i5-4210U @ 2.70 GHz")
+        );
+        let text = render_to_string(&app(snapshot), 68, 14, GraphKind::Cpu);
+        assert!(
+            text.contains("[i5-4210U @ 2.70 GHz]"),
+            "model footer missing:\n{text}"
+        );
+    }
+
+    #[test]
     fn every_graph_style_renders() {
         let snapshot = SystemSnapshot {
             cpu: CpuSnapshot {
                 total: 0.5,
                 cores: vec![0.5; 4],
                 frequency_mhz: 0,
+                model: String::new(),
                 temp_c: Some(60.0),
             },
             ..SystemSnapshot::default()

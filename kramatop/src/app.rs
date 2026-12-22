@@ -83,6 +83,8 @@ pub struct App {
     menu_index: usize,
     theme_index: usize,
     show_help: bool,
+    /// Whether the CPU graph's lower half shows frequency instead of temp.
+    cpu_freq: bool,
     quit: bool,
     since_sample: Duration,
 }
@@ -146,6 +148,7 @@ impl App {
             menu_index: 0,
             theme_index,
             show_help: false,
+            cpu_freq: false,
             quit: false,
             since_sample: Duration::ZERO,
         }
@@ -437,6 +440,17 @@ impl App {
                 self.config.graph_style = self.config.graph_style.next();
             }
 
+            // `[f]req` button on the CPU graph swaps the lower half between
+            // package temperature and clock speed.
+            KeyCode::Char('f') | KeyCode::Char('F')
+                if !self.menu_open
+                    && !self.show_help
+                    && self.focused == Panel::Cpu
+                    && self.panels.mode(Panel::Cpu) == Some(Mode::Graph) =>
+            {
+                self.cpu_freq = !self.cpu_freq;
+            }
+
             KeyCode::Esc => {
                 if self.menu_open {
                     self.menu_open = false;
@@ -653,7 +667,21 @@ impl App {
                 self.close_panel(panel);
                 return;
             }
-            if self
+            if panel == Panel::Cpu && self.panels.mode(panel) == Some(Mode::Graph) {
+                let actions = ["freq", "detail"];
+                if let Some((index, _)) = frame::action_rects(rect, &actions)
+                    .into_iter()
+                    .find(|(_, button)| contains(*button, x, y))
+                {
+                    self.set_focus(panel);
+                    if index == 0 {
+                        self.cpu_freq = !self.cpu_freq;
+                    } else {
+                        self.trigger_action(panel);
+                    }
+                    return;
+                }
+            } else if self
                 .action_label(panel)
                 .and_then(|label| frame::action_rect(rect, label))
                 .is_some_and(|button| contains(button, x, y))
@@ -938,6 +966,11 @@ impl App {
         self.animator.focus(panel)
     }
 
+    /// Whether the CPU graph's lower half shows clock speed instead of temp.
+    pub fn cpu_freq_view(&self) -> bool {
+        self.cpu_freq
+    }
+
     /// Label of the focused panel's contextual action button.
     pub fn action_label(&self, panel: Panel) -> Option<&'static str> {
         match (panel, self.panels.mode(panel)) {
@@ -1051,6 +1084,7 @@ impl App {
         hash.u32(quantize_unit(self.animator.menu()));
         hash.u64(self.config.interval.as_millis() as u64);
         hash.u32(self.config.graph_style as u32);
+        hash.u32(u32::from(self.cpu_freq));
         hash.u64(self.theme_index as u64);
         hash.u32(u32::from(self.show_help));
         hash.u32(quantize_unit(self.animator.help()));
@@ -1234,6 +1268,7 @@ mod tests {
                 total: 0.5,
                 cores: vec![0.25, 0.75],
                 frequency_mhz: 2400,
+                model: String::new(),
                 temp_c: None,
             },
             memory: MemorySnapshot {
@@ -1580,6 +1615,23 @@ mod tests {
         app.tick(Duration::from_secs(2));
         let progress = app.focus_progress(Panel::Cpu);
         assert!(progress > 0.0 && progress < 1.0, "progress = {progress}");
+    }
+
+    #[test]
+    fn f_swaps_the_cpu_graph_lower_half_and_changes_the_frame() {
+        let (mut app, _) = make_app();
+        app.handle_key_event(key(KeyCode::Up, KeyModifiers::ALT));
+        app.handle_key(KeyCode::Char('g'));
+        assert_eq!(app.panel_mode(Panel::Cpu), Some(Mode::Graph));
+        assert!(!app.cpu_freq_view());
+        let before = app.frame_signature();
+        app.handle_key(KeyCode::Char('f'));
+        assert!(app.cpu_freq_view());
+        assert_ne!(
+            app.frame_signature(),
+            before,
+            "signature must invalidate cache"
+        );
     }
 
     #[test]

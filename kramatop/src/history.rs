@@ -247,6 +247,8 @@ pub struct History {
     pub cpu: Series,
     /// CPU package temperature, normalised to `0..=1` over `0..=100 C`.
     pub cpu_temp: Series,
+    /// CPU frequency in MHz, for the frequency view.
+    pub cpu_freq: Series,
     /// One line per core, grown to the widest core count seen.
     pub cores: Vec<Series>,
     pub ram: Series,
@@ -261,6 +263,7 @@ pub struct History {
     // Axis ranges are recomputed once per push, never per frame.
     range_cpu: Range,
     range_temp: Range,
+    range_freq: Range,
     range_ram: Range,
     range_cached: Range,
     range_net: Range,
@@ -282,6 +285,7 @@ impl History {
         Self {
             cpu: Series::default(),
             cpu_temp: Series::default(),
+            cpu_freq: Series::default(),
             cores: Vec::new(),
             ram: Series::default(),
             ram_cached: Series::default(),
@@ -292,6 +296,7 @@ impl History {
             ram_total: 0,
             range_cpu: Range::ZERO,
             range_temp: Range::ZERO,
+            range_freq: Range::ZERO,
             range_ram: Range::ZERO,
             range_cached: Range::ZERO,
             range_net: Range::ZERO,
@@ -322,6 +327,8 @@ impl History {
                 .unwrap_or(0.0),
             now_ms,
         );
+        self.cpu_freq
+            .push_at(snapshot.cpu.frequency_mhz as f32, now_ms);
 
         while self.cores.len() < snapshot.cpu.cores.len() {
             self.cores.push(Series::default());
@@ -361,6 +368,9 @@ impl History {
         .clamp(0.0, 100.0);
         self.range_temp = temp;
 
+        self.range_freq =
+            Range::around(self.cpu_freq.min(), self.cpu_freq.max(), 100.0).clamp(0.0, 100_000.0);
+
         let total_gib = self.ram_total as f32 / GIB;
         let cached_min = self.ram_cached.min() * total_gib;
         let cached_max = self.ram_cached.max() * total_gib;
@@ -380,6 +390,11 @@ impl History {
     /// Package temperature range in degrees Celsius.
     pub fn temp_range(&self) -> Range {
         self.range_temp
+    }
+
+    /// CPU frequency range in MHz.
+    pub fn freq_range(&self) -> Range {
+        self.range_freq
     }
 
     pub fn ram_range(&self) -> Range {
@@ -531,6 +546,7 @@ mod tests {
                 total: 0.5,
                 cores: vec![0.2, 0.8],
                 frequency_mhz: 0,
+                model: String::new(),
                 temp_c: None,
             },
             memory: crate::metrics::MemorySnapshot {
@@ -610,6 +626,7 @@ mod tests {
                 total: 0.5,
                 cores: vec![0.5],
                 frequency_mhz: 0,
+                model: String::new(),
                 temp_c: Some(50.0),
             },
             memory: crate::metrics::MemorySnapshot {
