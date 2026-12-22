@@ -24,7 +24,7 @@ use crate::ui::memory::human_bytes;
 const MAX_CORES: usize = 8;
 
 /// Smallest plot width left beside the CPU thread box.
-const MIN_GRAPH_WIDTH: u16 = 12;
+const MIN_GRAPH_WIDTH: u16 = 8;
 
 /// Bytes in one gibibyte, for cached-memory axis labels.
 const GIB: f32 = 1024.0 * 1024.0 * 1024.0;
@@ -533,26 +533,56 @@ struct ThreadBox {
     area: Option<Rect>,
     index_width: usize,
     spark_width: usize,
+    /// Fixed width of one thread column: index, sparkline, separator, temp,
+    /// usage and trailing padding. Repeated per grid column.
+    column_width: usize,
+    /// Grid columns and rows per column actually used.
+    columns: usize,
+    rows: usize,
 }
 
-/// Reserves the right-hand side of `inner` for the per-thread box. The box
-/// grows one row per thread, so the graph keeps the full height.
+/// Reserves the right-hand side of `inner` for the per-thread box.
+///
+/// A single column of one row per thread is used when it fits the available
+/// height. When the height would hide threads the box compacts sideways into
+/// columns instead: four threads become 2x2 (or 4x1 at one row of height),
+/// six become 3x2. The box reserves the minimum width those columns need so
+/// the graph keeps at least [`MIN_GRAPH_WIDTH`] cells; otherwise it is skipped
+/// and the caller falls back to a compact corner value.
 fn thread_layout(inner: Rect, count: usize) -> ThreadBox {
     let index_width = digits(count.saturating_sub(1));
     let spark_width = THREAD_SPARK_WIDTH;
-    // left border + index + sparkline + separator + temp + usage + trailing
-    let content = index_width + spark_width + 1 + 4 + 4 + 1;
-    let box_width = content as u16 + 1;
-    let rows = count.min(inner.height.saturating_sub(2) as usize);
-    let fits =
-        count > 0 && rows > 0 && inner.height >= 4 && inner.width >= box_width + MIN_GRAPH_WIDTH;
-    if !fits {
-        return ThreadBox {
-            graph: inner,
-            area: None,
-            index_width,
-            spark_width,
-        };
+    let column_width = index_width + spark_width + 10;
+    let available_rows = inner.height.saturating_sub(2) as usize;
+    let none = || ThreadBox {
+        graph: inner,
+        area: None,
+        index_width,
+        spark_width,
+        column_width,
+        columns: 0,
+        rows: 0,
+    };
+    if count == 0 || available_rows == 0 || inner.height < 3 {
+        return none();
+    }
+
+    let (columns, rows) = if count <= available_rows {
+        (1, count)
+    } else {
+        // Compact sideways using at most two body rows so the box stays a
+        // shallow strip; with only one row of height it becomes a single row.
+        let target_rows = available_rows.min(2);
+        let columns = count.div_ceil(target_rows);
+        let rows = count.div_ceil(columns);
+        (columns, rows)
+    };
+    let box_width_usize = columns.saturating_mul(column_width).saturating_add(1);
+    let Ok(box_width) = u16::try_from(box_width_usize) else {
+        return none();
+    };
+    if inner.width < box_width.saturating_add(MIN_GRAPH_WIDTH) {
+        return none();
     }
     let graph_width = inner.width - box_width;
     let area = Rect {
@@ -570,6 +600,9 @@ fn thread_layout(inner: Rect, count: usize) -> ThreadBox {
         area: Some(area),
         index_width,
         spark_width,
+        column_width,
+        columns,
+        rows,
     }
 }
 
@@ -647,20 +680,32 @@ fn draw_threads(
         .fg(Color::Rgb(20, 20, 20))
         .bg(Color::Rgb(230, 230, 230));
 
-    let rows = area.height.saturating_sub(2) as usize;
+    if layout.rows == 0 || layout.columns == 0 {
+        return;
+    }
+    let column_width = layout.column_width as u16;
     let content_start = area.x + 1;
-    let gray_start = content_start + layout.index_width as u16;
-    for (index, series) in history.cores.iter().take(rows).enumerate() {
-        let y = area.y + 1 + index as u16;
+    for (index, series) in history.cores.iter().enumerate() {
+        // Column-major fill: 0 and 1 stack in the first column, 2 and 3 in
+        // the next, and so on.
+        let column = index / layout.rows;
+        if column >= layout.columns {
+            break;
+        }
+        let row = index % layout.rows;
+        let x = content_start + column as u16 * column_width;
+        let y = area.y + 1 + row as u16;
+        let gray_start = x + layout.index_width as u16;
+        let gray_end = x + column_width;
 
         let mut label = Label::new();
         let _ = write!(label, "{index:>width$}", width = layout.index_width);
-        buf.set_string(content_start, y, label.as_str(), index_style);
+        buf.set_string(x, y, label.as_str(), index_style);
 
         // One continuous gray band behind the sparkline, separator, labels
         // and trailing padding so no unpainted gap separates them.
-        for x in gray_start..right {
-            put_glyph(buf, x, y, ' ', gray_space);
+        for gx in gray_start..gray_end {
+            put_glyph(buf, gx, y, ' ', gray_space);
         }
 
         let mut spark = vec![0.0; layout.spark_width];
@@ -1252,10 +1297,64 @@ mod tests {
     }
 
     #[test]
-    fn thread_box_clips_to_the_available_height() {
-        let layout = thread_layout(Rect::new(0, 0, 60, 6), 32);
-        let area = layout.area.expect("box should fit");
-        assert_eq!(area.height, 6, "the box never grows past the plot");
+    fn thread_box_compacts_into_columns_when_height_is_short() {
+        // Four threads with two body rows become 2x2, using two columns.
+        let layout = thread_layout(Rect::new(0, 0, 80, 4), 4);
+        let area = layout.area.expect("compact 2x2 box should fit");
+        assert_eq!((layout.columns, layout.rows), (2, 2));
+        assert_eq!(area.height, 4);
+        assert_eq!(area.width, 2 * layout.column_width as u16 + 1);
+
+        // One body row of height turns four threads into 4x1, not 1x4.
+        let layout = thread_layout(Rect::new(0, 0, 90, 3), 4);
+        let area = layout.area.expect("compact 4x1 box should fit");
+        assert_eq!((layout.columns, layout.rows), (4, 1));
+        assert_eq!(area.height, 3);
+
+        // Six threads stay 3x2 even when three body rows are available.
+        let layout = thread_layout(Rect::new(0, 0, 80, 5), 6);
+        let area = layout.area.expect("compact 3x2 box should fit");
+        assert_eq!((layout.columns, layout.rows), (3, 2));
+        assert_eq!(area.height, 4);
+        assert_eq!(area.width, 3 * layout.column_width as u16 + 1);
+    }
+
+    #[test]
+    fn compact_thread_box_requires_width_for_every_column() {
+        // Six threads need three columns; the graph must keep its minimum.
+        let needed = thread_layout(Rect::new(0, 0, 100, 5), 6);
+        let box_width = needed.area.expect("wide box").width;
+        let full = box_width + MIN_GRAPH_WIDTH;
+        assert!(thread_layout(Rect::new(0, 0, full, 5), 6).area.is_some());
+        assert!(
+            thread_layout(Rect::new(0, 0, full - 1, 5), 6)
+                .area
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn compact_thread_box_fills_columns_top_to_bottom() {
+        let snapshot = SystemSnapshot {
+            cpu: CpuSnapshot {
+                total: 0.5,
+                cores: vec![0.25; 4],
+                frequency_mhz: 0,
+                model: String::new(),
+                temp_c: Some(65.0),
+            },
+            ..SystemSnapshot::default()
+        };
+        let text = render_to_string(&app(snapshot), 100, 6, GraphKind::Cpu);
+        let cells: Vec<char> = text.chars().collect();
+        let row = |y: usize| -> String { cells[y * 100..(y + 1) * 100].iter().collect() };
+        // Rows 0/5 are the panel border, 1/4 the box border, 2/3 the threads.
+        assert_eq!(row(2).chars().nth(61), Some('0'));
+        assert_eq!(row(2).chars().nth(80), Some('2'));
+        assert_eq!(row(3).chars().nth(61), Some('1'));
+        assert_eq!(row(3).chars().nth(80), Some('3'));
+        assert_eq!(row(2).matches("65℃").count(), 2, "two columns:\n{}", row(2));
+        assert_eq!(row(3).matches("65℃").count(), 2, "two columns:\n{}", row(3));
     }
 
     #[test]

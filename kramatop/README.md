@@ -92,7 +92,11 @@ state letter sets a baseline and relative CPU raises it, so a process climbs
 The CPU graph also carries a small thread box on its right with one line per
 core: the thread index on a light background, a gray-backed cyan usage
 sparkline, then the gray-backed temperature (heat-coloured) and usage. Index
-columns widen evenly for two- and three-digit thread numbers. The axis
+columns widen evenly for two- and three-digit thread numbers. When the panel
+is too short for one row per thread the box compacts sideways: threads fill
+columns top to bottom (four become 2x2 with two body rows, or 4x1 with one;
+six become 3x2), and the box reserves the full width of those columns (falling
+back to the corner value if the graph would get too narrow). The axis
 maximum and current total CPU percentage sit on the box's top border, and the
 observed temperature (or clock) range on its bottom border. The bottom border
 of the panel itself shows the short CPU model and clock speed
