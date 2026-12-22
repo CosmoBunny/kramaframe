@@ -129,8 +129,8 @@ The disk panel groups real mounted filesystems by whole storage device
 (`sda`, `nvme0n1`; pseudo filesystems and duplicate bind mounts are dropped),
 with the device holding `/` first, and `↑`/`↓` (or `j`/`k`) change the
 selected device. The selected device is drawn as a floppy icon: a solid light
-body with a boxed capacity tag (for example `512GB`) and a three-row usage bar
-in its inner window. The margin the original art drew as `*` means available
+body with a boxed capacity tag (for example `512GB`) and three full-width label
+lines in its inner window. The margin the original art drew as `*` means available
 space and is painted as a gray surface background, not a star glyph, and the
 interior is otherwise transparent. There is no separate long usage bar beside
 the floppy. Beside it are the storage name, mounted filesystem count,
