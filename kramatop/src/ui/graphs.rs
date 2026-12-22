@@ -82,6 +82,96 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme, kind: GraphKi
     let style = app.graph_style();
     let snapshot = app.snapshot();
 
+    // Graphs only change when a sample is pushed (or the panel, style or
+    // theme changes). Animation frames reuse the last rendered plot.
+    let key = plot_key(history, kind, inner, style, theme);
+    let cached = history.cached_plot(key, |cached| {
+        if let Some(cached) = cached {
+            blit(buf, cached, inner);
+            true
+        } else {
+            false
+        }
+    });
+    if cached {
+        return;
+    }
+
+    let local = Rect::new(0, 0, inner.width, inner.height);
+    let mut scratch = Buffer::empty(local);
+    render_content(&mut scratch, local, theme, kind, history, style, snapshot);
+    history.store_plot(key, scratch.clone());
+    blit(buf, &scratch, inner);
+}
+
+/// Copies a locally rendered plot into the frame buffer at `at`.
+fn blit(dst: &mut Buffer, src: &Buffer, at: Rect) {
+    for y in 0..src.area.height {
+        for x in 0..src.area.width {
+            let (tx, ty) = (at.x + x, at.y + y);
+            if tx < dst.area.right() && ty < dst.area.bottom() {
+                dst[(tx, ty)] = src[(x, y)].clone();
+            }
+        }
+    }
+}
+
+/// Hash of everything a rendered plot depends on. Cheap enough per frame and
+/// small enough to store in the cache ring.
+fn plot_key(
+    history: &History,
+    kind: GraphKind,
+    inner: Rect,
+    style: crate::config::GraphStyle,
+    theme: &Theme,
+) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let mut mix = |value: u64| {
+        hash ^= value;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    for byte in theme.name.bytes() {
+        mix(u64::from(byte));
+    }
+    for color in [
+        theme.accent,
+        theme.secondary,
+        theme.dim,
+        theme.muted,
+        theme.background,
+    ] {
+        mix(color_key(color));
+    }
+    mix(kind as u64);
+    mix(style as u64);
+    mix(u64::from(inner.x));
+    mix(u64::from(inner.y));
+    mix(u64::from(inner.width));
+    mix(u64::from(inner.height));
+    mix(history.generation());
+    hash
+}
+
+fn color_key(color: Color) -> u64 {
+    match color {
+        Color::Reset => 0,
+        Color::Rgb(r, g, b) => {
+            1 | (u64::from(r) << 8) | (u64::from(g) << 16) | (u64::from(b) << 24)
+        }
+        Color::Indexed(index) => 2 | (u64::from(index) << 8),
+        _ => 3,
+    }
+}
+
+fn render_content(
+    buf: &mut Buffer,
+    inner: Rect,
+    theme: &Theme,
+    kind: GraphKind,
+    history: &History,
+    style: crate::config::GraphStyle,
+    snapshot: &crate::metrics::SystemSnapshot,
+) {
     match kind {
         GraphKind::Cpu => {
             // Upper half: total + per-core usage. Lower half: package temp.

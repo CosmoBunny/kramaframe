@@ -95,7 +95,7 @@ different terminal size. Delete the file, pass `--reset-layout`, or use
 ## How it stays light
 
 - **procfs sampling** – metrics are read straight from `/proc` on an interval, with no daemon or background collector. Reads reuse their buffers, memory (`statm`) is only read for rows that can be shown, and the heavier process scan is throttled to 500 ms when the refresh interval is shorter, and keeps only the rows the process panel can display.
-- **Dirty-frame skipping** – frames are only redrawn when something actually changed.
+- **Dirty-frame skipping** – frames are only redrawn when something actually changed, and graph plots are cached in a small ring so animation frames reuse them instead of re-rendering history.
 - **Allocation-free rendering** – the hot render path reuses buffers instead of allocating per frame.
 - **Idle animations stop** – kramaframe animations come to rest when nothing is happening; even the bar easing redraws only when a visible cell or percentage changes. With nothing animating, the event loop sleeps until the next sample instead of waking every frame, so an idle monitor costs almost nothing.
 - **No stale frames** – every panel clears its own rect before drawing and the frame signature covers every rendered field, so shrinking or switching panels cannot leave ghost content behind.
@@ -111,7 +111,7 @@ kramatop/
 │   ├── bars.rs          # eased bar values driven by the refresh interval
 │   ├── config.rs        # runtime options and session persistence
 │   ├── fmt.rs           # allocation-free label formatting
-│   ├── history.rs       # ring buffers and cached axis ranges
+│   ├── history.rs       # ring buffers, cached axis ranges and rendered plot ring
 │   ├── layout.rs        # panel set and modes
 │   │   └── tree.rs      # dynamic tiling tree: splits, ratios, swaps, session encoding
 │   ├── theme.rs         # color themes and fading

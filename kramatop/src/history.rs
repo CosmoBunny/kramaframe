@@ -3,7 +3,14 @@
 //! Data is pushed once per metrics sample, never per frame, so rendering a
 //! graph only reads.
 
+use std::cell::{Cell, RefCell};
+
+use ratatui::buffer::Buffer;
+
 use crate::metrics::SystemSnapshot;
+
+/// Rendered graph buffers kept for reuse between frames.
+const PLOT_CACHE_SLOTS: usize = 4;
 
 /// Samples retained per series (about four minutes at 500 ms).
 pub const CAPACITY: usize = 512;
@@ -236,6 +243,11 @@ pub struct History {
     /// Incremented on every push, so the renderer can tell when the graphs
     /// have new data even if the quantized snapshot values did not change.
     generation: u64,
+    /// Ring of rendered plot buffers. A graph is a pure function of its
+    /// history, geometry, style and theme, so animation frames reuse the
+    /// last render instead of repeating it.
+    plot_cache: RefCell<Vec<Option<(u64, Buffer)>>>,
+    plot_cache_next: Cell<usize>,
 }
 
 impl History {
@@ -258,6 +270,8 @@ impl History {
             range_net: Range::ZERO,
             range_gpu: Range::ZERO,
             generation: 0,
+            plot_cache: RefCell::new(vec![None; PLOT_CACHE_SLOTS]),
+            plot_cache_next: Cell::new(0),
         }
     }
 
@@ -352,6 +366,29 @@ impl History {
         self.ram_total
     }
 
+    /// Reads a cached plot for `key`, if the ring still holds it.
+    pub fn cached_plot<R>(&self, key: u64, read: impl FnOnce(Option<&Buffer>) -> R) -> R {
+        let cache = self.plot_cache.borrow();
+        read(
+            cache
+                .iter()
+                .flatten()
+                .find(|(cached, _)| *cached == key)
+                .map(|(_, buffer)| buffer),
+        )
+    }
+
+    /// Stores a rendered plot in the next ring slot, evicting the oldest.
+    pub fn store_plot(&self, key: u64, buffer: Buffer) {
+        let mut cache = self.plot_cache.borrow_mut();
+        if cache.is_empty() {
+            return;
+        }
+        let slot = self.plot_cache_next.get() % cache.len();
+        self.plot_cache_next.set(slot + 1);
+        cache[slot] = Some((key, buffer));
+    }
+
     pub fn generation(&self) -> u64 {
         self.generation
     }
@@ -398,6 +435,25 @@ mod tests {
         assert_eq!(series.max(), 0.9);
         assert_eq!(series.at_fraction(0.0), 0.5);
         assert_eq!(series.at_fraction(1.0), 0.9);
+    }
+
+    #[test]
+    fn plot_cache_is_a_keyed_ring() {
+        let history = History::new();
+        let mut buffer = Buffer::empty(ratatui::layout::Rect::new(0, 0, 2, 1));
+        buffer[(0, 0)].set_symbol("x");
+        history.store_plot(7, buffer);
+
+        history.cached_plot(7, |cached| {
+            assert_eq!(cached.expect("cached")[(0, 0)].symbol(), "x");
+        });
+        history.cached_plot(8, |cached| assert!(cached.is_none()));
+
+        // Filling the ring evicts older entries instead of growing forever.
+        for key in 9..=(8 + PLOT_CACHE_SLOTS as u64) {
+            history.store_plot(key, Buffer::empty(ratatui::layout::Rect::new(0, 0, 1, 1)));
+        }
+        history.cached_plot(7, |cached| assert!(cached.is_none()));
     }
 
     #[test]
