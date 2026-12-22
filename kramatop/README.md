@@ -57,7 +57,7 @@ cargo build --release -p kramatop
 | `Enter` | Run the focused panel's action (detail/graph toggle, or menu for processes). |
 | `r` | Reset the layout to the balanced default tiling. |
 | Mouse | Click to focus, click `[X]` to close, click `[action]` to toggle, drag borders/corners to resize, drag the body onto another panel to swap. |
-| `Alt+F` | Search processes (name or PID); press it again to reverse the wipe, `Enter` keeps the filter, `Esc` clears it. |
+| `Alt+F` | Search processes (name or PID); press it again to reverse the wipe. `←`/`→` (or `Home`/`End`) move the caret, `Backspace`/`Delete` edit at it, `Enter` keeps the filter and `Esc` clears it. |
 | `P` / `N` / `C` / `M` / `S` | Sort the process table by PID, name, CPU, memory or state; press the same letter again to flip the direction. |
 | `↑`/`↓`, `j`/`k` | Move the process cursor (when the process table has focus). |
 | `Space` | Mark or unmark the process under the cursor. |
@@ -95,9 +95,11 @@ state letter sets a baseline and relative CPU raises it, so a process climbs
 `▁▂▃▅▇` as it gets busier. The active sort column is highlighted in the header
 with a `▲`/`▼` arrow. The cursor row is inverted and marked rows keep a tinted
 accent background across re-sorts and filters. `Alt+F` opens a one-line search
-field on the panel's bottom row: a right-to-left wipe with a fractional block
-edge reveals a gray surface, then the query (or an underlined `________`
-placeholder) fades in. The filter matches a name substring or a PID.
+field on the panel's bottom row: a fast 0.18 s right-to-left wipe with a
+fractional block edge reveals a gray surface, then the query fades in behind
+an inverted block cursor with no underline. The caret moves freely through the
+query (`←`/`→`, `Home`/`End`) and edits happen at its position; long queries
+scroll inside the field. The filter matches a name substring or a PID.
 `Shift+M` closes overlays, and the palette gained `text` and `surface` roles
 for primary text and raised neutral backgrounds.
 

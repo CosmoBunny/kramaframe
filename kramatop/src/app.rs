@@ -131,6 +131,7 @@ pub struct App {
     process_sort: ProcessSort,
     process_desc: bool,
     process_query: String,
+    search_cursor: usize,
     search_open: bool,
     process_cursor: usize,
     process_marks: BTreeSet<u32>,
@@ -201,6 +202,7 @@ impl App {
             process_sort: ProcessSort::default(),
             process_desc: ProcessSort::default().default_desc(),
             process_query: String::new(),
+            search_cursor: 0,
             search_open: false,
             process_cursor: 0,
             process_marks: BTreeSet::new(),
@@ -438,19 +440,50 @@ impl App {
         match key.code {
             KeyCode::Esc => self.close_search(true),
             KeyCode::Enter => self.close_search(false),
+            KeyCode::Left => {
+                self.search_cursor = self.search_cursor.saturating_sub(1);
+            }
+            KeyCode::Right => {
+                let len = self.process_query.chars().count();
+                self.search_cursor = (self.search_cursor + 1).min(len);
+            }
+            KeyCode::Home => self.search_cursor = 0,
+            KeyCode::End => self.search_cursor = self.process_query.chars().count(),
             KeyCode::Backspace => {
-                self.process_query.pop();
-                self.clamp_process_cursor();
+                if self.search_cursor > 0 {
+                    self.search_cursor -= 1;
+                    let byte = self.search_byte_index();
+                    self.process_query.remove(byte);
+                    self.clamp_process_cursor();
+                }
+            }
+            KeyCode::Delete => {
+                if self.search_cursor < self.process_query.chars().count() {
+                    let byte = self.search_byte_index();
+                    self.process_query.remove(byte);
+                    self.clamp_process_cursor();
+                }
             }
             KeyCode::Char(ch)
                 if !key.modifiers.contains(KeyModifiers::CONTROL)
                     && !key.modifiers.contains(KeyModifiers::ALT) =>
             {
-                self.process_query.push(ch);
+                let byte = self.search_byte_index();
+                self.process_query.insert(byte, ch);
+                self.search_cursor += 1;
                 self.clamp_process_cursor();
             }
             _ => {}
         }
+    }
+
+    /// Byte offset of the search cursor in `process_query`.
+    fn search_byte_index(&self) -> usize {
+        self.process_query
+            .char_indices()
+            .nth(self.search_cursor)
+            .map(|(index, _)| index)
+            .unwrap_or(self.process_query.len())
     }
 
     /// Alt+arrows move focus, Shift+arrows resize and Shift+Alt+arrows move
@@ -1154,6 +1187,11 @@ impl App {
         self.animator.search()
     }
 
+    /// Caret position within the search query, as a character index.
+    pub fn search_cursor(&self) -> usize {
+        self.search_cursor
+    }
+
     /// Row index of the process table cursor.
     pub fn process_cursor(&self) -> usize {
         self.process_cursor
@@ -1250,6 +1288,7 @@ impl App {
             return;
         }
         self.search_open = true;
+        self.search_cursor = self.process_query.chars().count();
         self.drag = None;
         self.animator.toggle_search(true);
     }
@@ -1258,6 +1297,7 @@ impl App {
     fn close_search(&mut self, clear: bool) {
         if clear {
             self.process_query.clear();
+            self.search_cursor = 0;
         }
         self.search_open = false;
         self.animator.toggle_search(false);
@@ -1381,6 +1421,7 @@ impl App {
         hash.u32(self.process_sort as u32);
         hash.u32(u32::from(self.process_desc));
         hash.str(&self.process_query);
+        hash.u32(self.search_cursor as u32);
         hash.u32(self.process_cursor as u32);
         hash.u32(self.process_marks.len() as u32);
         for pid in &self.process_marks {
@@ -1898,6 +1939,41 @@ mod tests {
         app.set_focus(Panel::Cpu);
         assert!(!app.search_open());
         assert!(app.search_query().is_empty(), "leaving clears the filter");
+    }
+
+    #[test]
+    fn search_cursor_moves_and_edits_at_its_position() {
+        let (mut app, _) = make_app();
+        app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::ALT));
+        type_text(&mut app, "abc");
+        assert_eq!(app.search_query(), "abc");
+        assert_eq!(app.search_cursor(), 3);
+
+        let before = app.frame_signature();
+        app.handle_key_event(key(KeyCode::Left, KeyModifiers::NONE));
+        assert_eq!(app.search_cursor(), 2);
+        assert_ne!(before, app.frame_signature(), "cursor move redraws");
+
+        type_text(&mut app, "x");
+        assert_eq!(app.search_query(), "abxc");
+        assert_eq!(app.search_cursor(), 3);
+
+        app.handle_key_event(key(KeyCode::Backspace, KeyModifiers::NONE));
+        assert_eq!(app.search_query(), "abc");
+        assert_eq!(app.search_cursor(), 2);
+
+        app.handle_key_event(key(KeyCode::Home, KeyModifiers::NONE));
+        type_text(&mut app, "z");
+        assert_eq!(app.search_query(), "zabc");
+        assert_eq!(app.search_cursor(), 1);
+
+        app.handle_key_event(key(KeyCode::End, KeyModifiers::NONE));
+        app.handle_key_event(key(KeyCode::Delete, KeyModifiers::NONE));
+        assert_eq!(app.search_query(), "zabc");
+        app.handle_key_event(key(KeyCode::Home, KeyModifiers::NONE));
+        app.handle_key_event(key(KeyCode::Delete, KeyModifiers::NONE));
+        assert_eq!(app.search_query(), "abc");
+        assert_eq!(app.search_cursor(), 0);
     }
 
     #[test]

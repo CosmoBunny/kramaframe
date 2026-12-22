@@ -11,7 +11,7 @@ use crate::theme::{Theme, blend};
 const TARGET_WIDTH: u16 = 48;
 
 /// Key hints, padded so the description column lines up.
-const KEYS: [(&str, &str); 25] = [
+const KEYS: [(&str, &str); 26] = [
     ("m               ", "menu / close overlay"),
     ("0               ", "process table"),
     ("1 / 5           ", "networking / graph"),
@@ -33,6 +33,7 @@ const KEYS: [(&str, &str); 25] = [
     ("r               ", "reset layout"),
     ("mouse           ", "drag edge resize, body swap"),
     ("alt+f           ", "search processes"),
+    ("left/right      ", "move search cursor"),
     ("P/N/C/M/S       ", "sort process column"),
     ("space           ", "mark process row"),
     ("up/down, j/k    ", "move process cursor"),

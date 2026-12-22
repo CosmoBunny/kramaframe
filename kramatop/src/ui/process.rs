@@ -194,7 +194,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
 
 /// Draws the one-line search field on the panel's last inner row. The fill
 /// wipes from right to left behind a fractional block edge; once revealed the
-/// query (or its underline placeholder) fades in.
+/// query fades in with an inverted block cursor at its editable position.
 fn render_search(buf: &mut Buffer, inner: Rect, app: &App, theme: &Theme) {
     let progress = app.search_progress();
     if !app.search_open() && progress <= 0.001 {
@@ -205,10 +205,10 @@ fn render_search(buf: &mut Buffer, inner: Rect, app: &App, theme: &Theme) {
         return;
     }
     let rect = Rect::new(inner.right() - width, inner.bottom() - 1, width, 1);
-    // The wipe owns the first three quarters; the text then fades in over the
-    // remainder, so the underline transition is visible instead of instant.
-    let wipe = (progress / 0.75).clamp(0.0, 1.0);
-    let alpha = ((progress - 0.75) / 0.25).clamp(0.0, 1.0);
+    // The wipe takes the first 65% of the short transition; the text and
+    // cursor then fade in over the remainder.
+    let wipe = (progress / 0.65).clamp(0.0, 1.0);
+    let alpha = ((progress - 0.65) / 0.35).clamp(0.0, 1.0);
 
     if wipe >= 0.999 {
         for x in rect.x..rect.right() {
@@ -220,23 +220,33 @@ fn render_search(buf: &mut Buffer, inner: Rect, app: &App, theme: &Theme) {
         buf[(rect.x, rect.y)].set_style(Style::default().fg(theme.text).bg(theme.surface));
 
         let max = width.saturating_sub(1) as usize;
-        // The empty placeholder fills the whole search container.
-        let label = if app.search_query().is_empty() {
-            "_".repeat(max)
-        } else {
-            app.search_query().to_string()
-        };
-        let clipped: String = label.chars().take(max).collect();
-        let base = if app.search_query().is_empty() {
-            theme.muted
-        } else {
-            theme.text
-        };
-        let style = Style::default()
-            .fg(blend(theme.surface, base, alpha))
-            .bg(theme.surface)
-            .add_modifier(Modifier::UNDERLINED);
-        buf.set_string(rect.x + 1, rect.y, &clipped, style);
+        if max == 0 {
+            return;
+        }
+        let chars: Vec<char> = app.search_query().chars().collect();
+        let cursor = app.search_cursor().min(chars.len());
+        // Scroll just enough to keep the caret inside the container.
+        let scroll = cursor.saturating_sub(max.saturating_sub(1));
+        let text_style = Style::default()
+            .fg(blend(theme.surface, theme.text, alpha))
+            .bg(theme.surface);
+        for (offset, ch) in chars.iter().skip(scroll).take(max).enumerate() {
+            let cell = &mut buf[(rect.x + 1 + offset as u16, rect.y)];
+            cell.set_symbol(&ch.to_string());
+            cell.set_style(text_style);
+        }
+
+        let cursor_col = cursor.saturating_sub(scroll);
+        if cursor_col < max {
+            let cell = &mut buf[(rect.x + 1 + cursor_col as u16, rect.y)];
+            // The cell already holds the character under the caret, or stays
+            // a blank block when the caret sits at the end of the query.
+            cell.set_style(
+                Style::default()
+                    .fg(blend(theme.surface, theme.background, alpha))
+                    .bg(blend(theme.surface, theme.text, alpha)),
+            );
+        }
         return;
     }
 
@@ -384,7 +394,7 @@ mod tests {
     }
 
     #[test]
-    fn search_wipe_reveals_the_underline_placeholder() {
+    fn search_reveals_text_with_an_inverted_block_cursor() {
         let processes = vec![process(1, "alpha", 1.0, 10, 'R')];
         let mut app = app(processes);
         app.resize(Rect::new(0, 0, 80, 12));
@@ -396,12 +406,39 @@ mod tests {
             app.tick(std::time::Duration::from_millis(16));
         }
         let text = render_to_string(&app, 80, 12);
-        assert!(text.contains("________"), "placeholder underline appears");
         assert!(text.contains('▏'), "finished wipe keeps the left edge");
+        assert!(!text.contains('_'), "the underline placeholder is gone");
+        assert!(text.contains("alpha"), "the table keeps rendering");
+
+        // Type into the open field, then move the caret left one cell.
+        for ch in "alp".chars() {
+            app.handle_key_event(ratatui::crossterm::event::KeyEvent::new(
+                ratatui::crossterm::event::KeyCode::Char(ch),
+                ratatui::crossterm::event::KeyModifiers::NONE,
+            ));
+        }
+        app.handle_key_event(ratatui::crossterm::event::KeyEvent::new(
+            ratatui::crossterm::event::KeyCode::Left,
+            ratatui::crossterm::event::KeyModifiers::NONE,
+        ));
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        terminal
+            .draw(|frame| render(frame, &app, frame.area(), &crate::theme::THEMES[0]))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let theme = &crate::theme::THEMES[0];
+        // Search row: edge at x 58, content from x 59; caret is after "al".
+        assert_eq!(buf[(58, 10)].symbol(), "▏");
+        assert_eq!(buf[(59, 10)].symbol(), "a");
+        assert_eq!(buf[(59, 10)].fg, theme.text);
         assert!(
-            text.contains("alpha"),
-            "the table keeps rendering behind the field"
+            !buf[(59, 10)].modifier.contains(Modifier::UNDERLINED),
+            "text is no longer underlined"
         );
+        assert_eq!(buf[(61, 10)].bg, theme.text, "block caret sits on 'p'");
+        assert_eq!(buf[(61, 10)].symbol(), "p");
+        assert_eq!(buf[(61, 10)].fg, theme.background);
     }
 
     #[test]
