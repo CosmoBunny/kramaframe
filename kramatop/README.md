@@ -48,6 +48,7 @@ cargo build --release -p kramatop
 | `t` | Cycle theme. |
 | `g` | Cycle graph style (braille, eighths, quadrants, legacy). |
 | `Alt`+arrows | Move focus to the nearest panel in that direction. |
+| `Alt+O` | Rotate the focused panel's split when both sides are nearly equal in area. |
 | `Shift`+arrows | Move the named border one cell; if it is pinned, the opposite shared border moves instead. |
 | `Shift+Alt`+arrows | Swap the focused panel with its neighbour in that direction. |
 | `x` | Close the focused panel. |

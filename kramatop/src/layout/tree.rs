@@ -32,6 +32,14 @@ impl Split {
         }
     }
 
+    /// The same split rotated by 90 degrees.
+    pub fn other(self) -> Self {
+        match self {
+            Split::Columns => Split::Rows,
+            Split::Rows => Split::Columns,
+        }
+    }
+
     fn parse(name: &str) -> Option<Self> {
         match name {
             "cols" => Some(Split::Columns),
@@ -308,6 +316,77 @@ impl Tiling {
             }) => Split::Columns,
             _ => Split::Columns,
         }
+    }
+
+    /// Rectangle of the node at `path` inside `area`.
+    fn rect_at(&self, path: &[usize], area: Rect) -> Rect {
+        let mut rect = area;
+        let mut node = self;
+        for step in path {
+            let Tiling::Split {
+                split,
+                ratio,
+                first,
+                second,
+            } = node
+            else {
+                break;
+            };
+            let (a, b) = split_rects(*split, *ratio, rect);
+            if *step == 0 {
+                rect = a;
+                node = first;
+            } else {
+                rect = b;
+                node = second;
+            }
+        }
+        rect
+    }
+
+    fn set_split(&mut self, path: &[usize], split: Split) -> bool {
+        if path.is_empty() {
+            if let Tiling::Split { split: current, .. } = self {
+                *current = split;
+                return true;
+            }
+            return false;
+        }
+        let (step, rest) = path.split_first().expect("path is not empty");
+        let Tiling::Split { first, second, .. } = self else {
+            return false;
+        };
+        let child = if *step == 0 { first } else { second };
+        child.set_split(rest, split)
+    }
+
+    /// Rotates the split that contains `panel` when both of its children are
+    /// nearly the same area (`min_share` of the larger one). Rotating keeps
+    /// the areas, only their shape changes, so unbalanced splits are left
+    /// alone to avoid turning a thin strip into a thin sliver the other way.
+    pub fn rotate_focused(&mut self, panel: Panel, area: Rect, min_share: f32) -> bool {
+        let Some(path) = self.path_to(panel) else {
+            return false;
+        };
+        if path.is_empty() {
+            return false;
+        }
+        let parent = &path[..path.len() - 1];
+        let Some(Tiling::Split { split, ratio, .. }) = self.node_at(parent) else {
+            return false;
+        };
+        let (split, ratio) = (*split, *ratio);
+        let rect = self.rect_at(parent, area);
+        let (first, second) = split_rects(split, ratio, rect);
+        let area_of = |rect: Rect| u32::from(rect.width) * u32::from(rect.height);
+        let (small, large) = {
+            let (a, b) = (area_of(first), area_of(second));
+            (a.min(b) as f32, a.max(b) as f32)
+        };
+        if large == 0.0 || small < min_share * large {
+            return false;
+        }
+        self.set_split(parent, split.other())
     }
 
     fn split_leaf(&self, path: &[usize], split: Split, ratio: f32, added: Tiling) -> Self {
@@ -977,6 +1056,36 @@ mod tests {
             net.x == process.right() || process.x == net.right(),
             "side-by-side panels should touch horizontally"
         );
+    }
+
+    #[test]
+    fn orientation_rotates_only_balanced_splits() {
+        let area = Rect::new(0, 0, 100, 10);
+        let mut balanced = Tiling::Split {
+            split: Split::Columns,
+            ratio: 0.5,
+            first: Box::new(Tiling::Leaf(Panel::Cpu)),
+            second: Box::new(Tiling::Leaf(Panel::Ram)),
+        };
+        assert!(balanced.rotate_focused(Panel::Cpu, area, 0.5));
+        assert!(matches!(
+            balanced,
+            Tiling::Split {
+                split: Split::Rows,
+                ..
+            }
+        ));
+
+        let mut lopsided = Tiling::Split {
+            split: Split::Columns,
+            ratio: 0.8,
+            first: Box::new(Tiling::Leaf(Panel::Cpu)),
+            second: Box::new(Tiling::Leaf(Panel::Ram)),
+        };
+        assert!(!lopsided.rotate_focused(Panel::Cpu, area, 0.5));
+        // A single panel has no split to rotate.
+        let mut single = Tiling::Leaf(Panel::Cpu);
+        assert!(!single.rotate_focused(Panel::Cpu, area, 0.5));
     }
 
     #[test]

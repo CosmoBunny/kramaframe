@@ -18,6 +18,10 @@ use crate::profile::{Profile, Section};
 use crate::theme::Theme;
 use crate::ui::{bar, cpu, frame, memory};
 
+/// Smallest sibling area, as a share of the larger one, that `Alt+O` will
+/// rotate: below this the split is too lopsided to transpose.
+const ORIENTATION_MIN_SHARE: f32 = 0.6;
+
 /// Redraw period used while only slow bar easing is animating (20 fps).
 const SLOW_FRAME: Duration = Duration::from_millis(50);
 
@@ -342,6 +346,12 @@ impl App {
         if self.menu_open || self.show_help {
             return false;
         }
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        if alt && !shift && matches!(key.code, KeyCode::Char('o') | KeyCode::Char('O')) {
+            self.rotate_focused_panel();
+            return true;
+        }
         let dir = match key.code {
             KeyCode::Left => Dir::Left,
             KeyCode::Right => Dir::Right,
@@ -349,8 +359,6 @@ impl App {
             KeyCode::Down => Dir::Down,
             _ => return false,
         };
-        let alt = key.modifiers.contains(KeyModifiers::ALT);
-        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         match (alt, shift) {
             (true, true) => self.step_focused(false, dir),
             (true, false) => self.focus_dir(dir),
@@ -546,6 +554,20 @@ impl App {
             false
         };
         if changed {
+            self.custom_layout = true;
+            self.session_dirty = true;
+            self.retarget();
+        }
+    }
+
+    /// Flips the focused panel's split orientation when both sides are
+    /// nearly equal in area (`Alt+O`).
+    fn rotate_focused_panel(&mut self) {
+        let area = self.body();
+        if self
+            .tiling
+            .rotate_focused(self.focused, area, ORIENTATION_MIN_SHARE)
+        {
             self.custom_layout = true;
             self.session_dirty = true;
             self.retarget();
@@ -1930,6 +1952,33 @@ mod tests {
         assert_eq!(cpu.right(), process.right());
         assert!(cpu.x > process.x, "cpu should share the bottom row");
         assert_eq!(app.panel_rect(Panel::Ram), ram);
+    }
+
+    #[test]
+    fn alt_o_rotates_a_balanced_split() {
+        let (mut app, _) = make_app();
+        app.handle_key_event(key(KeyCode::Up, KeyModifiers::ALT));
+        assert_eq!(app.focused_panel(), Panel::Cpu);
+        let cpu = app.panel_rect(Panel::Cpu);
+        let ram = app.panel_rect(Panel::Ram);
+        assert_eq!(cpu.y, ram.y);
+
+        app.handle_key_event(key(KeyCode::Char('o'), KeyModifiers::ALT));
+        settle(&mut app);
+        let rotated = app.panel_rect(Panel::Cpu);
+        assert_eq!(rotated.x, app.panel_rect(Panel::Ram).x);
+        assert_eq!(rotated.y, cpu.y);
+        assert!(rotated.height < cpu.height);
+
+        // A lopsided split is left alone.
+        for _ in 0..4 {
+            app.handle_key_event(key(KeyCode::Down, KeyModifiers::SHIFT));
+        }
+        settle(&mut app);
+        let before = app.panel_rect(Panel::Cpu);
+        app.handle_key_event(key(KeyCode::Char('o'), KeyModifiers::ALT));
+        settle(&mut app);
+        assert_eq!(app.panel_rect(Panel::Cpu), before);
     }
 
     #[test]
