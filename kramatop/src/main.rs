@@ -135,12 +135,16 @@ fn run(
     let mut last_signature = None;
 
     while !app.quit() {
-        // Only redraw when something visible changed; idle frames are free.
+        // Cheap fingerprint first; the hybrid check below decides whether to
+        // actually paint this iteration.
         let timer = Instant::now();
         let signature = app.frame_signature();
         app.record_profile(Section::Signature, timer.elapsed());
 
-        if last_signature != Some(signature) {
+        // Hybrid rendering: redraw when something visible changed, or on
+        // every loop while an animation is still running so no animation
+        // frame is skipped by the signature quantization.
+        if last_signature != Some(signature) || app.is_animating() {
             // Same steps as `Terminal::draw`, split so widget rendering and
             // the framebuffer write are timed separately.
             terminal.autoresize()?;

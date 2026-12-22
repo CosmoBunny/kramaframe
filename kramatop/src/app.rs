@@ -1175,6 +1175,11 @@ impl App {
         self.config.graph_style
     }
 
+    /// Whether any animation timeline is still running.
+    pub fn is_animating(&self) -> bool {
+        self.animator.is_running()
+    }
+
     /// Smoothed bar values for the current frame.
     pub fn displayed(&self) -> &BarValues {
         &self.displayed
@@ -1887,6 +1892,19 @@ mod tests {
         app.handle_key(KeyCode::Char('0'));
         app.handle_key(KeyCode::Char('7'));
         assert_eq!(app.panel_mode(Panel::Net), None);
+    }
+
+    #[test]
+    fn animating_flag_covers_running_timelines() {
+        let (mut app, _) = make_app();
+        assert!(!app.is_animating(), "startup settles its fades");
+        app.handle_key_event(key(KeyCode::Up, KeyModifiers::ALT));
+        assert!(app.is_animating(), "focus change starts a timeline");
+        // Stay below the 500 ms sample interval so bar easing does not restart.
+        for _ in 0..20 {
+            app.tick(Duration::from_millis(16));
+        }
+        assert!(!app.is_animating(), "focus transition finished");
     }
 
     #[test]
