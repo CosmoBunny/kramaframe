@@ -22,6 +22,11 @@ use crate::ui::{bar, cpu, frame, memory};
 /// rotate: below this the split is too lopsided to transpose.
 const ORIENTATION_MIN_SHARE: f32 = 0.6;
 
+/// Longest the bars take to reach a new sample. Like kramaviz's springs they
+/// settle quickly, then the animation rests until the next sample instead of
+/// being stretched over the whole refresh interval.
+const BAR_ANIMATION_MAX: Duration = Duration::from_millis(250);
+
 /// Redraw period used while only slow bar easing is animating (20 fps).
 const SLOW_FRAME: Duration = Duration::from_millis(50);
 
@@ -94,7 +99,7 @@ impl App {
         // The first frame starts with the initial panel focused and settled.
         animator.toggle_focus(Panel::Process, true);
         if config.animations {
-            animator.restart_bars(config.interval);
+            animator.restart_bars(config.interval.min(BAR_ANIMATION_MAX));
         }
         animator.tick(Duration::from_secs(1));
 
@@ -202,7 +207,8 @@ impl App {
             self.since_sample = Duration::ZERO;
             self.bars.retarget(&self.displayed, &self.snapshot);
             if self.config.animations {
-                self.animator.restart_bars(self.config.interval);
+                self.animator
+                    .restart_bars(self.config.interval.min(BAR_ANIMATION_MAX));
             }
             self.update_display();
             self.finish_timer(Section::Sample, start);
@@ -750,7 +756,8 @@ impl App {
             (position + 1).min(INTERVALS.len() - 1)
         };
         self.config.interval = Duration::from_millis(INTERVALS[next]);
-        self.animator.retime_bars(self.config.interval);
+        self.animator
+            .retime_bars(self.config.interval.min(BAR_ANIMATION_MAX));
     }
 
     pub fn quit(&self) -> bool {
@@ -1791,10 +1798,11 @@ mod tests {
         // gliding from the old values.
         app.tick(Duration::from_millis(500));
         assert!(app.displayed().cpu_total <= 0.5001);
-        app.tick(Duration::from_millis(250));
+        // Easing settles after at most 250 ms, then rests.
+        app.tick(Duration::from_millis(125));
         let mid = app.displayed().cpu_total;
         assert!(mid > 0.5 && mid < 0.9, "mid = {mid}");
-        app.tick(Duration::from_millis(250));
+        app.tick(Duration::from_millis(125));
         assert!((app.displayed().cpu_total - 0.9).abs() < 1e-4);
     }
 
@@ -1815,12 +1823,12 @@ mod tests {
         let mut fast = app_with(
             vec![first, second],
             Config {
-                interval: Duration::from_millis(250),
+                interval: Duration::from_millis(100),
                 ..Config::default()
             },
         );
         slow.tick(Duration::from_millis(1000));
-        fast.tick(Duration::from_millis(250));
+        fast.tick(Duration::from_millis(100));
         slow.tick(Duration::from_millis(100));
         fast.tick(Duration::from_millis(100));
         assert!(fast.displayed().cpu_total > slow.displayed().cpu_total);
