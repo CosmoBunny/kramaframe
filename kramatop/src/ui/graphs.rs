@@ -187,6 +187,8 @@ fn plot_key(
         theme.dim,
         theme.muted,
         theme.background,
+        theme.text,
+        theme.surface,
     ] {
         mix(color_key(color));
     }
@@ -681,7 +683,7 @@ fn draw_threads(
         theme.muted,
     );
 
-    let gray = subtle_bg(theme);
+    let gray = theme.surface;
     let gray_space = Style::default().bg(gray);
     let usage_style = Style::default().fg(theme.accent).bg(gray);
     let sep_style = Style::default().fg(theme.muted).bg(gray);
@@ -793,14 +795,6 @@ fn short_cpu_model(model: &str) -> String {
     let text = text.strip_prefix("Intel(R) ").unwrap_or(text);
     let text = text.strip_prefix("AMD ").unwrap_or(text);
     text.trim().to_string()
-}
-
-/// A slightly raised version of the background, used behind the thread bars.
-fn subtle_bg(theme: &Theme) -> Color {
-    match theme.background {
-        Color::Rgb(..) => blend(theme.background, theme.muted, 0.2),
-        _ => Color::Rgb(60, 60, 60),
-    }
 }
 
 /// Heat map for a temperature in Celsius: cool cyan, then green, yellow,

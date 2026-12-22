@@ -12,6 +12,10 @@ pub struct Theme {
     /// Readable secondary text: labels, key hints and inactive buttons.
     pub muted: Color,
     pub background: Color,
+    /// Primary readable foreground for search input and selected rows.
+    pub text: Color,
+    /// Raised neutral background for overlays and subtle bands.
+    pub surface: Color,
 }
 
 /// Selectable palettes, cycled with `t`.
@@ -23,6 +27,8 @@ pub const THEMES: [Theme; 3] = [
         dim: Color::Rgb(76, 86, 106),
         muted: Color::Rgb(165, 178, 200),
         background: Color::Rgb(46, 52, 64),
+        text: Color::Rgb(216, 222, 233),
+        surface: Color::Rgb(70, 77, 91),
     },
     Theme {
         name: "Solarized",
@@ -31,6 +37,8 @@ pub const THEMES: [Theme; 3] = [
         dim: Color::Rgb(88, 110, 117),
         muted: Color::Rgb(147, 166, 178),
         background: Color::Rgb(0, 43, 54),
+        text: Color::Rgb(238, 232, 213),
+        surface: Color::Rgb(29, 68, 79),
     },
     Theme {
         name: "Mono",
@@ -39,6 +47,8 @@ pub const THEMES: [Theme; 3] = [
         dim: Color::Rgb(90, 90, 90),
         muted: Color::Rgb(180, 180, 180),
         background: Color::Reset,
+        text: Color::Rgb(230, 230, 230),
+        surface: Color::Rgb(60, 60, 60),
     },
 ];
 
@@ -63,6 +73,8 @@ impl Theme {
             dim: blend(self.background, self.dim, alpha),
             muted: blend(self.background, self.muted, alpha),
             background: self.background,
+            text: blend(self.background, self.text, alpha),
+            surface: blend(self.background, self.surface, alpha),
         }
     }
 }

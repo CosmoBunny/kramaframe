@@ -23,6 +23,7 @@ impl Animator {
             krama: btkramaframe!(<TRES16Bits, i16>
                 "help" EaseOut [0] 0.18 s;
                 "menu" EaseOut [0] 0.16 s;
+                "search" Linear [0] 0.45 s;
                 "layout" EaseInOut [0] 0.22 s;
                 "bars" EaseOut [0] 1.0 s;
                 "panel" EaseOut [0, 1, 2, 3, 4] 0.18 s;
@@ -113,6 +114,16 @@ impl Animator {
         self.value("menu", 0)
     }
 
+    /// Starts (or reverses) the process search reveal toward `open`.
+    pub fn toggle_search(&mut self, open: bool) {
+        self.animate_to("search", 0, open);
+    }
+
+    /// Search overlay progress: 0 = fully hidden, 1 = revealed and text faded in.
+    pub fn search(&self) -> f32 {
+        self.value("search", 0)
+    }
+
     /// Restarts the layout tween; callers capture the current rects as the new
     /// start so retargeting mid-flight never snaps.
     pub fn retarget_layout(&mut self) {
@@ -174,7 +185,7 @@ impl Animator {
     /// easing is the only animation that looks fine at a lower rate, so the
     /// loop can skip redundant redraws while only bars move.
     pub fn needs_full_rate(&self) -> bool {
-        ["help", "menu", "layout"]
+        ["help", "menu", "search", "layout"]
             .iter()
             .any(|class| self.krama.is_animating(class, 0))
             || (0..crate::layout::PANEL_COUNT as u32).any(|id| {
@@ -207,6 +218,7 @@ mod tests {
         let anim = Animator::new();
         assert_eq!(anim.help(), 0.0);
         assert_eq!(anim.menu(), 0.0);
+        assert_eq!(anim.search(), 0.0);
         assert_eq!(anim.layout(), 0.0);
         assert_eq!(anim.panel(Panel::Cpu), 0.0);
         assert!(!anim.is_running());

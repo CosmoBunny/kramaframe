@@ -1,6 +1,7 @@
 //! Process table.
 
 use ratatui::Frame;
+use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Cell, Paragraph, Row, Table};
@@ -8,7 +9,7 @@ use ratatui::widgets::{Cell, Paragraph, Row, Table};
 use super::memory::human_bytes_compact;
 use crate::app::App;
 use crate::layout::Panel;
-use crate::theme::Theme;
+use crate::theme::{Theme, blend};
 use crate::ui::frame;
 
 /// Table columns, in display order.
@@ -16,6 +17,12 @@ const HEADERS: [&str; 5] = ["PID", "NAME", "CPU%", "MEM", "STATE"];
 
 /// Gradient levels used by the activity sparkline, lowest first.
 const LEVELS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+
+/// Fractional blocks for the soft leading edge of the search wipe.
+const EDGE_STEPS: [char; 8] = ['▏', '▎', '▍', '▌', '▋', '▊', '▉', '█'];
+
+/// Search field width, matching the wipe art (`▏` plus 20 cells).
+const SEARCH_WIDTH: u16 = 21;
 
 /// Five-cell sparkline of the recent activity levels (oldest first).
 fn activity_bar(activity: [u8; 5]) -> String {
@@ -45,7 +52,7 @@ fn widths() -> [Constraint; 5] {
         Constraint::Min(8),
         Constraint::Length(6),
         Constraint::Length(9),
-        Constraint::Length(5),
+        Constraint::Length(6),
     ]
 }
 
@@ -82,34 +89,48 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         return;
     }
 
-    let snapshot = app.snapshot();
-
-    let inner = frame::render(
+    let mut actions = [""; 1];
+    let action = app.action_label(Panel::Process);
+    let count = usize::from(action.is_some());
+    if let Some(label) = action {
+        actions[0] = label;
+    }
+    let footer = (!app.search_open() && !app.search_query().is_empty())
+        .then(|| format!("filter: {}", app.search_query()));
+    let inner = frame::render_full(
         f.buffer_mut(),
         area,
         "PROCESSES",
         app.focused_panel() == Panel::Process,
         app.focus_progress(Panel::Process),
-        app.action_label(Panel::Process),
+        footer.as_deref(),
+        &actions[..count],
         theme,
     );
     if inner.width == 0 || inner.height == 0 {
         return;
     }
 
-    if snapshot.processes.is_empty() {
+    let processes = app.visible_processes();
+    if processes.is_empty() {
         let message = Rect {
             x: inner.x,
             y: inner.y + inner.height / 2,
             width: inner.width,
             height: 1,
         };
+        let text = if app.search_query().is_empty() {
+            "no processes"
+        } else {
+            "no matches"
+        };
         f.render_widget(
-            Paragraph::new("no processes")
+            Paragraph::new(text)
                 .alignment(Alignment::Center)
                 .style(Style::default().fg(theme.muted)),
             message,
         );
+        render_search(f.buffer_mut(), inner, app, theme);
         return;
     }
 
@@ -118,15 +139,23 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
 
     // The header occupies one line; only the remaining rows can be seen.
     let max_rows = inner.height.saturating_sub(1) as usize;
-    let shown = snapshot.processes.len().min(max_rows);
+    let cursor = app.process_cursor();
+    // Keep the cursor on screen without a separate scroll state.
+    let offset = cursor.saturating_sub(max_rows.saturating_sub(1));
+    let shown = processes.len().saturating_sub(offset).min(max_rows);
     let mut rows: Vec<Row> = Vec::with_capacity(shown);
+    let marks = app.process_marks();
 
-    for (index, process) in snapshot.processes.iter().take(max_rows).enumerate() {
-        // The snapshot is sorted by CPU, so the first row is the hottest.
-        let style = if index == 0 {
+    for (index, process) in processes.iter().enumerate().skip(offset).take(max_rows) {
+        let style = if index == cursor {
             Style::default()
-                .fg(theme.accent)
+                .fg(theme.background)
+                .bg(theme.accent)
                 .add_modifier(Modifier::BOLD)
+        } else if marks.contains(&process.pid) {
+            Style::default()
+                .fg(theme.text)
+                .bg(blend(theme.surface, theme.accent, 0.25))
         } else {
             Style::default()
         };
@@ -144,9 +173,93 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         );
     }
 
-    let header = Row::new(HEADERS).style(Style::default().fg(theme.muted));
+    let (sort, desc) = app.process_sort();
+    let header = Row::new(HEADERS.iter().enumerate().map(|(index, label)| {
+        if index == sort.index() {
+            let arrow = if desc { "▼" } else { "▲" };
+            Cell::from(format!("{label}{arrow}")).style(
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            )
+        } else {
+            Cell::from(*label).style(Style::default().fg(theme.muted))
+        }
+    }));
     let table = Table::new(rows, widths()).header(header).column_spacing(1);
     f.render_widget(table, inner);
+
+    render_search(f.buffer_mut(), inner, app, theme);
+}
+
+/// Draws the one-line search field on the panel's last inner row. The fill
+/// wipes from right to left behind a fractional block edge; once revealed the
+/// query (or its underline placeholder) fades in.
+fn render_search(buf: &mut Buffer, inner: Rect, app: &App, theme: &Theme) {
+    let progress = app.search_progress();
+    if !app.search_open() && progress <= 0.001 {
+        return;
+    }
+    let width = inner.width.min(SEARCH_WIDTH);
+    if width == 0 {
+        return;
+    }
+    let rect = Rect::new(inner.right() - width, inner.bottom() - 1, width, 1);
+    // The wipe owns the first three quarters; the text then fades in over the
+    // remainder, so the underline transition is visible instead of instant.
+    let wipe = (progress / 0.75).clamp(0.0, 1.0);
+    let alpha = ((progress - 0.75) / 0.25).clamp(0.0, 1.0);
+
+    if wipe >= 0.999 {
+        for x in rect.x..rect.right() {
+            let cell = &mut buf[(x, rect.y)];
+            cell.set_symbol(" ");
+            cell.set_style(Style::default().bg(theme.surface));
+        }
+        buf[(rect.x, rect.y)].set_symbol("▏");
+        buf[(rect.x, rect.y)].set_style(Style::default().fg(theme.text).bg(theme.surface));
+
+        let max = width.saturating_sub(1) as usize;
+        // The empty placeholder fills the whole search container.
+        let label = if app.search_query().is_empty() {
+            "_".repeat(max)
+        } else {
+            app.search_query().to_string()
+        };
+        let clipped: String = label.chars().take(max).collect();
+        let base = if app.search_query().is_empty() {
+            theme.muted
+        } else {
+            theme.text
+        };
+        let style = Style::default()
+            .fg(blend(theme.surface, base, alpha))
+            .bg(theme.surface)
+            .add_modifier(Modifier::UNDERLINED);
+        buf.set_string(rect.x + 1, rect.y, &clipped, style);
+        return;
+    }
+
+    let revealed = wipe * f32::from(width);
+    let filled = revealed.floor() as u16;
+    let start = rect.right().saturating_sub(filled);
+    for x in start..rect.right() {
+        let cell = &mut buf[(x, rect.y)];
+        cell.set_symbol(" ");
+        cell.set_style(Style::default().bg(theme.surface));
+    }
+    if filled > 0 {
+        let edge = rect.right() - filled;
+        let fraction = revealed.fract();
+        let step = if fraction <= 0.001 {
+            EDGE_STEPS.len() - 1
+        } else {
+            ((fraction * EDGE_STEPS.len() as f32).ceil() as usize).clamp(1, EDGE_STEPS.len()) - 1
+        };
+        let cell = &mut buf[(edge, rect.y)];
+        cell.set_symbol(&EDGE_STEPS[step].to_string());
+        cell.set_style(Style::default().fg(theme.text).bg(theme.surface));
+    }
 }
 
 #[cfg(test)]
@@ -216,6 +329,107 @@ mod tests {
         assert!(text.contains("kworker"));
         assert!(text.contains("12.5"));
         assert!(text.contains("2.0 M"));
+    }
+
+    #[test]
+    fn header_marks_the_active_sort_column_and_direction() {
+        let processes = vec![
+            process(1, "alpha", 2.0, 10, 'R'),
+            process(2, "beta", 1.0, 20, 'S'),
+        ];
+        let mut app = app(processes);
+        let text = render_to_string(&app, 80, 12);
+        assert!(text.contains("CPU%▼"), "default CPU sort is descending");
+
+        app.handle_key_event(ratatui::crossterm::event::KeyEvent::new(
+            ratatui::crossterm::event::KeyCode::Char('p'),
+            ratatui::crossterm::event::KeyModifiers::NONE,
+        ));
+        let text = render_to_string(&app, 80, 12);
+        assert!(text.contains("PID▲"), "PID sort is ascending");
+        assert!(!text.contains("CPU%▼"));
+    }
+
+    #[test]
+    fn marked_rows_keep_their_tint_after_the_cursor_moves_away() {
+        let processes = vec![
+            process(1, "alpha", 2.0, 10, 'R'),
+            process(2, "beta", 1.0, 20, 'S'),
+        ];
+        let mut app = app(processes);
+        app.resize(Rect::new(0, 0, 80, 12));
+        app.handle_key_event(ratatui::crossterm::event::KeyEvent::new(
+            ratatui::crossterm::event::KeyCode::Down,
+            ratatui::crossterm::event::KeyModifiers::NONE,
+        ));
+        app.handle_key_event(ratatui::crossterm::event::KeyEvent::new(
+            ratatui::crossterm::event::KeyCode::Char(' '),
+            ratatui::crossterm::event::KeyModifiers::NONE,
+        ));
+        app.handle_key_event(ratatui::crossterm::event::KeyEvent::new(
+            ratatui::crossterm::event::KeyCode::Up,
+            ratatui::crossterm::event::KeyModifiers::NONE,
+        ));
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        terminal
+            .draw(|frame| render(frame, &app, frame.area(), &crate::theme::THEMES[0]))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let theme = &crate::theme::THEMES[0];
+        // Rows sit under the header: cursor is row 0, the marked row is 1.
+        assert_eq!(buf[(2, 2)].bg, theme.accent);
+        assert_eq!(buf[(2, 3)].bg, blend(theme.surface, theme.accent, 0.25));
+        assert_eq!(buf[(2, 3)].fg, theme.text);
+    }
+
+    #[test]
+    fn search_wipe_reveals_the_underline_placeholder() {
+        let processes = vec![process(1, "alpha", 1.0, 10, 'R')];
+        let mut app = app(processes);
+        app.resize(Rect::new(0, 0, 80, 12));
+        app.handle_key_event(ratatui::crossterm::event::KeyEvent::new(
+            ratatui::crossterm::event::KeyCode::Char('f'),
+            ratatui::crossterm::event::KeyModifiers::ALT,
+        ));
+        for _ in 0..40 {
+            app.tick(std::time::Duration::from_millis(16));
+        }
+        let text = render_to_string(&app, 80, 12);
+        assert!(text.contains("________"), "placeholder underline appears");
+        assert!(text.contains('▏'), "finished wipe keeps the left edge");
+        assert!(
+            text.contains("alpha"),
+            "the table keeps rendering behind the field"
+        );
+    }
+
+    #[test]
+    fn committed_filter_is_shown_in_the_footer() {
+        let processes = vec![
+            process(1, "alpha", 2.0, 10, 'R'),
+            process(2, "beta", 1.0, 20, 'S'),
+        ];
+        let mut app = app(processes);
+        app.resize(Rect::new(0, 0, 80, 12));
+        app.handle_key_event(ratatui::crossterm::event::KeyEvent::new(
+            ratatui::crossterm::event::KeyCode::Char('f'),
+            ratatui::crossterm::event::KeyModifiers::ALT,
+        ));
+        for ch in "alp".chars() {
+            app.handle_key_event(ratatui::crossterm::event::KeyEvent::new(
+                ratatui::crossterm::event::KeyCode::Char(ch),
+                ratatui::crossterm::event::KeyModifiers::NONE,
+            ));
+        }
+        app.handle_key_event(ratatui::crossterm::event::KeyEvent::new(
+            ratatui::crossterm::event::KeyCode::Enter,
+            ratatui::crossterm::event::KeyModifiers::NONE,
+        ));
+        let text = render_to_string(&app, 80, 12);
+        assert!(text.contains("filter: alp"));
+        assert!(text.contains("alpha"));
+        assert!(!text.contains("beta"), "the filter stays applied");
     }
 
     #[test]

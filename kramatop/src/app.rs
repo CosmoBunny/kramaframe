@@ -1,6 +1,7 @@
 //! Application state: the latest metrics snapshot, panel composition and the
 //! animation timelines.
 
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{
@@ -13,7 +14,7 @@ use crate::bars::{self, BarValues, Bars};
 use crate::config::{Config, Session};
 use crate::history::History;
 use crate::layout::{self, Dir, Edges, Mode, PANEL_COUNT, Panel, PanelSet, Tiling};
-use crate::metrics::{Metrics, SystemSnapshot};
+use crate::metrics::{Metrics, ProcessInfo, SystemSnapshot};
 use crate::profile::{Profile, Section};
 use crate::theme::Theme;
 use crate::ui::{bar, cpu, frame, memory};
@@ -36,6 +37,47 @@ const SLOW_FRAME: Duration = Duration::from_millis(50);
 
 /// Sampling intervals cycled with `-` / `+`, in milliseconds.
 pub const INTERVALS: [u64; 7] = [100, 200, 250, 500, 1000, 2000, 5000];
+
+/// Process table sort keys, selected by the first letter of each header.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProcessSort {
+    Pid,
+    Name,
+    #[default]
+    Cpu,
+    Mem,
+    State,
+}
+
+impl ProcessSort {
+    /// Maps the first letter of a header (`P`, `N`, `C`, `M`, `S`) to its key.
+    pub fn from_key(ch: char) -> Option<Self> {
+        match ch.to_ascii_uppercase() {
+            'P' => Some(ProcessSort::Pid),
+            'N' => Some(ProcessSort::Name),
+            'C' => Some(ProcessSort::Cpu),
+            'M' => Some(ProcessSort::Mem),
+            'S' => Some(ProcessSort::State),
+            _ => None,
+        }
+    }
+
+    /// Header column index, matching `ui::process::HEADERS`.
+    pub fn index(self) -> usize {
+        match self {
+            ProcessSort::Pid => 0,
+            ProcessSort::Name => 1,
+            ProcessSort::Cpu => 2,
+            ProcessSort::Mem => 3,
+            ProcessSort::State => 4,
+        }
+    }
+
+    /// Default direction when switching to this column.
+    fn default_desc(self) -> bool {
+        matches!(self, ProcessSort::Cpu | ProcessSort::Mem)
+    }
+}
 
 /// An in-progress mouse drag on one panel.
 #[derive(Clone, Copy)]
@@ -83,8 +125,15 @@ pub struct App {
     menu_index: usize,
     theme_index: usize,
     show_help: bool,
-    /// Whether the CPU graph's lower half shows frequency instead of temp.
+    /// Whether the CPU graph's upper half shows frequency instead of usage.
     cpu_freq: bool,
+    /// Process table order, filter, cursor and multi-selection.
+    process_sort: ProcessSort,
+    process_desc: bool,
+    process_query: String,
+    search_open: bool,
+    process_cursor: usize,
+    process_marks: BTreeSet<u32>,
     quit: bool,
     since_sample: Duration,
 }
@@ -149,6 +198,12 @@ impl App {
             theme_index,
             show_help: false,
             cpu_freq: false,
+            process_sort: ProcessSort::default(),
+            process_desc: ProcessSort::default().default_desc(),
+            process_query: String::new(),
+            search_open: false,
+            process_cursor: 0,
+            process_marks: BTreeSet::new(),
             quit: false,
             since_sample: Duration::ZERO,
         }
@@ -224,6 +279,7 @@ impl App {
                     .restart_bars(self.config.interval.min(BAR_ANIMATION_MAX));
             }
             self.update_display();
+            self.clamp_process_cursor();
             self.finish_timer(Section::Sample, start);
         }
     }
@@ -328,6 +384,9 @@ impl App {
         if self.focused == panel {
             return;
         }
+        if self.search_open && panel != Panel::Process {
+            self.close_search(true);
+        }
         self.animator.toggle_focus(self.focused, false);
         self.animator.toggle_focus(panel, true);
         self.focused = panel;
@@ -353,20 +412,80 @@ impl App {
             self.quit = true;
             return;
         }
+        if self.search_open {
+            self.handle_search_key(&key);
+            return;
+        }
         if self.handle_modified_key(&key) {
             return;
         }
         self.handle_key(key.code);
     }
 
+    /// Search input events. `Enter` closes with the filter intact; `Esc`,
+    /// `Shift+M` and `Alt+F` close and clear it.
+    fn handle_search_key(&mut self, key: &KeyEvent) {
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        if alt && matches!(key.code, KeyCode::Char('f') | KeyCode::Char('F')) {
+            self.close_search(false);
+            return;
+        }
+        if shift && matches!(key.code, KeyCode::Char('m') | KeyCode::Char('M')) {
+            self.close_search(true);
+            return;
+        }
+        match key.code {
+            KeyCode::Esc => self.close_search(true),
+            KeyCode::Enter => self.close_search(false),
+            KeyCode::Backspace => {
+                self.process_query.pop();
+                self.clamp_process_cursor();
+            }
+            KeyCode::Char(ch)
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                self.process_query.push(ch);
+                self.clamp_process_cursor();
+            }
+            _ => {}
+        }
+    }
+
     /// Alt+arrows move focus, Shift+arrows resize and Shift+Alt+arrows move
     /// the focused panel. Returns whether the event was consumed.
     fn handle_modified_key(&mut self, key: &KeyEvent) -> bool {
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        // Shift+M mirrors Esc for overlays, and otherwise selects the MEM
+        // column when the process table has focus.
+        if shift && matches!(key.code, KeyCode::Char('m') | KeyCode::Char('M')) {
+            if self.menu_open {
+                self.menu_open = false;
+                self.animator.toggle_menu(false);
+                return true;
+            }
+            if self.show_help {
+                self.show_help = false;
+                self.animator.toggle_help(false);
+                return true;
+            }
+            if self.process_focused() {
+                self.select_process_sort(ProcessSort::Mem);
+                return true;
+            }
+        }
         if self.menu_open || self.show_help {
             return false;
         }
-        let alt = key.modifiers.contains(KeyModifiers::ALT);
-        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        if alt && !shift && matches!(key.code, KeyCode::Char('f') | KeyCode::Char('F')) {
+            if self.process_focused() {
+                self.open_search();
+                return true;
+            }
+            return false;
+        }
         if alt && !shift && matches!(key.code, KeyCode::Char('o') | KeyCode::Char('O')) {
             self.rotate_focused_panel();
             return true;
@@ -403,10 +522,20 @@ impl App {
         match code {
             KeyCode::Char('q') | KeyCode::Char('Q') => self.quit = true,
 
-            KeyCode::Char('m') | KeyCode::Char('M') => {
-                self.menu_open = !self.menu_open;
-                self.drag = None;
-                self.animator.toggle_menu(self.menu_open);
+            // `m` opens the menu, but while an overlay is open it behaves
+            // like Esc and closes the topmost one.
+            KeyCode::Char('m') => {
+                if self.menu_open {
+                    self.menu_open = false;
+                    self.animator.toggle_menu(false);
+                } else if self.show_help {
+                    self.show_help = false;
+                    self.animator.toggle_help(false);
+                } else {
+                    self.menu_open = true;
+                    self.drag = None;
+                    self.animator.toggle_menu(true);
+                }
             }
 
             KeyCode::Char('x') | KeyCode::Char('X') if !self.menu_open => {
@@ -432,6 +561,32 @@ impl App {
                 self.animator.toggle_help(self.show_help);
             }
 
+            // First letter of a process header selects that column; pressing
+            // it again flips the direction.
+            KeyCode::Char(ch)
+                if !self.menu_open
+                    && !self.show_help
+                    && self.process_focused()
+                    && ProcessSort::from_key(ch).is_some() =>
+            {
+                if let Some(key) = ProcessSort::from_key(ch) {
+                    self.select_process_sort(key);
+                }
+            }
+            KeyCode::Up | KeyCode::Char('k')
+                if !self.menu_open && !self.show_help && self.process_focused() =>
+            {
+                self.move_process_cursor(-1);
+            }
+            KeyCode::Down | KeyCode::Char('j')
+                if !self.menu_open && !self.show_help && self.process_focused() =>
+            {
+                self.move_process_cursor(1);
+            }
+            KeyCode::Char(' ') if !self.menu_open && !self.show_help && self.process_focused() => {
+                self.toggle_process_mark();
+            }
+
             KeyCode::Char('t') | KeyCode::Char('T') => {
                 self.theme_index = Theme::next_index(self.theme_index);
             }
@@ -440,8 +595,8 @@ impl App {
                 self.config.graph_style = self.config.graph_style.next();
             }
 
-            // `[f]req` button on the CPU graph swaps the lower half between
-            // package temperature and clock speed.
+            // `[f]req` button on the CPU graph swaps the upper half between
+            // CPU usage and clock speed.
             KeyCode::Char('f') | KeyCode::Char('F')
                 if !self.menu_open
                     && !self.show_help
@@ -513,6 +668,9 @@ impl App {
             .set_process_active(self.panels.is_shown(Panel::Process));
         if !now_shown && self.focused == panel {
             self.ensure_focus();
+        }
+        if !self.panels.is_shown(Panel::Process) && self.search_open {
+            self.close_search(true);
         }
     }
 
@@ -966,9 +1124,144 @@ impl App {
         self.animator.focus(panel)
     }
 
-    /// Whether the CPU graph's lower half shows clock speed instead of temp.
+    /// Whether the CPU graph's upper half shows clock speed instead of usage.
     pub fn cpu_freq_view(&self) -> bool {
         self.cpu_freq
+    }
+
+    /// Whether the process table is focused and visible.
+    pub fn process_focused(&self) -> bool {
+        self.focused == Panel::Process && self.panels.is_shown(Panel::Process)
+    }
+
+    /// Active process sort column and whether it runs descending.
+    pub fn process_sort(&self) -> (ProcessSort, bool) {
+        (self.process_sort, self.process_desc)
+    }
+
+    /// Whether the search field is capturing keys.
+    pub fn search_open(&self) -> bool {
+        self.search_open
+    }
+
+    /// Current search text.
+    pub fn search_query(&self) -> &str {
+        &self.process_query
+    }
+
+    /// Search reveal progress: 0 hidden, 1 fully revealed with the text shown.
+    pub fn search_progress(&self) -> f32 {
+        self.animator.search()
+    }
+
+    /// Row index of the process table cursor.
+    pub fn process_cursor(&self) -> usize {
+        self.process_cursor
+    }
+
+    /// PIDs marked with `Space`.
+    pub fn process_marks(&self) -> &BTreeSet<u32> {
+        &self.process_marks
+    }
+
+    /// Processes in the current order after applying the search filter.
+    pub fn visible_processes(&self) -> Vec<&ProcessInfo> {
+        let query = self.process_query.trim().to_ascii_lowercase();
+        let numeric = !query.is_empty() && query.chars().all(|ch| ch.is_ascii_digit());
+        let mut rows: Vec<&ProcessInfo> = self
+            .snapshot
+            .processes
+            .iter()
+            .filter(|process| {
+                if query.is_empty() {
+                    return true;
+                }
+                (numeric && process.pid.to_string().contains(&query))
+                    || process.name.to_ascii_lowercase().contains(&query)
+            })
+            .collect();
+        let key = self.process_sort;
+        rows.sort_by(|a, b| {
+            let order = match key {
+                ProcessSort::Pid => a.pid.cmp(&b.pid),
+                ProcessSort::Name => a
+                    .name
+                    .to_ascii_lowercase()
+                    .cmp(&b.name.to_ascii_lowercase()),
+                ProcessSort::Cpu => a.cpu.total_cmp(&b.cpu),
+                ProcessSort::Mem => a.memory.cmp(&b.memory),
+                ProcessSort::State => a.state.cmp(&b.state),
+            };
+            if self.process_desc {
+                order.reverse()
+            } else {
+                order
+            }
+        });
+        rows
+    }
+
+    /// Selects a sort column, flipping direction when it is already active.
+    fn select_process_sort(&mut self, key: ProcessSort) {
+        if key == self.process_sort {
+            self.process_desc = !self.process_desc;
+        } else {
+            self.process_sort = key;
+            self.process_desc = key.default_desc();
+        }
+        self.process_cursor = 0;
+    }
+
+    /// Moves the process cursor by `delta`, clamped to the visible rows.
+    fn move_process_cursor(&mut self, delta: isize) {
+        let len = self.visible_processes().len();
+        if len == 0 {
+            self.process_cursor = 0;
+            return;
+        }
+        let last = (len - 1) as isize;
+        self.process_cursor = (self.process_cursor as isize + delta).clamp(0, last) as usize;
+    }
+
+    /// Marks or unmarks the process under the cursor.
+    fn toggle_process_mark(&mut self) {
+        let pid = self
+            .visible_processes()
+            .get(self.process_cursor)
+            .map(|process| process.pid);
+        if let Some(pid) = pid
+            && !self.process_marks.remove(&pid)
+        {
+            self.process_marks.insert(pid);
+        }
+    }
+
+    fn clamp_process_cursor(&mut self) {
+        let len = self.visible_processes().len();
+        self.process_cursor = if len == 0 {
+            0
+        } else {
+            self.process_cursor.min(len - 1)
+        };
+    }
+
+    fn open_search(&mut self) {
+        if !self.process_focused() {
+            return;
+        }
+        self.search_open = true;
+        self.drag = None;
+        self.animator.toggle_search(true);
+    }
+
+    /// Closes the field, optionally dropping the filter text.
+    fn close_search(&mut self, clear: bool) {
+        if clear {
+            self.process_query.clear();
+        }
+        self.search_open = false;
+        self.animator.toggle_search(false);
+        self.clamp_process_cursor();
     }
 
     /// Label of the focused panel's contextual action button.
@@ -1085,6 +1378,16 @@ impl App {
         hash.u64(self.config.interval.as_millis() as u64);
         hash.u32(self.config.graph_style as u32);
         hash.u32(u32::from(self.cpu_freq));
+        hash.u32(self.process_sort as u32);
+        hash.u32(u32::from(self.process_desc));
+        hash.str(&self.process_query);
+        hash.u32(self.process_cursor as u32);
+        hash.u32(self.process_marks.len() as u32);
+        for pid in &self.process_marks {
+            hash.u32(*pid);
+        }
+        hash.u32(u32::from(self.search_open));
+        hash.u32(quantize_unit(self.animator.search()));
         hash.u64(self.theme_index as u64);
         hash.u32(u32::from(self.show_help));
         hash.u32(quantize_unit(self.animator.help()));
@@ -1560,6 +1863,158 @@ mod tests {
         );
         app.resize(AREA);
         app
+    }
+
+    fn type_text(app: &mut App, text: &str) {
+        for ch in text.chars() {
+            app.handle_key_event(key(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+    }
+
+    #[test]
+    fn process_sort_letters_select_and_flip_the_column() {
+        let (mut app, _) = make_app();
+        assert_eq!(app.process_sort(), (ProcessSort::Cpu, true));
+        let hottest: Vec<u32> = app.visible_processes().iter().map(|p| p.pid).collect();
+        assert_eq!(hottest, vec![102, 101, 100]);
+
+        app.handle_key_event(key(KeyCode::Char('c'), KeyModifiers::NONE));
+        assert_eq!(app.process_sort(), (ProcessSort::Cpu, false));
+        let coldest: Vec<u32> = app.visible_processes().iter().map(|p| p.pid).collect();
+        assert_eq!(coldest, vec![100, 101, 102]);
+
+        app.handle_key_event(key(KeyCode::Char('p'), KeyModifiers::NONE));
+        assert_eq!(app.process_sort(), (ProcessSort::Pid, false));
+        app.handle_key_event(key(KeyCode::Char('p'), KeyModifiers::NONE));
+        assert_eq!(app.process_sort(), (ProcessSort::Pid, true));
+    }
+
+    #[test]
+    fn changing_focus_away_from_process_closes_the_search() {
+        let (mut app, _) = make_app();
+        app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::ALT));
+        type_text(&mut app, "proc");
+        assert!(app.search_open());
+        app.set_focus(Panel::Cpu);
+        assert!(!app.search_open());
+        assert!(app.search_query().is_empty(), "leaving clears the filter");
+    }
+
+    #[test]
+    fn alt_f_again_reverses_the_search_reveal() {
+        let (mut app, _) = make_app();
+        app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::ALT));
+        for _ in 0..20 {
+            app.tick(Duration::from_millis(16));
+        }
+        let peak = app.search_progress();
+        assert!(peak > 0.1, "search is opening: {peak}");
+        app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::ALT));
+        assert!(!app.search_open());
+        for _ in 0..10 {
+            app.tick(Duration::from_millis(16));
+        }
+        assert!(
+            app.search_progress() < peak,
+            "second Alt+F reverses the wipe"
+        );
+    }
+
+    #[test]
+    fn m_closes_help_before_opening_the_menu() {
+        let (mut app, _) = make_app();
+        app.handle_key_event(key(KeyCode::Char('h'), KeyModifiers::NONE));
+        assert!(app.show_help());
+        app.handle_key_event(key(KeyCode::Char('m'), KeyModifiers::NONE));
+        assert!(!app.show_help());
+        assert!(!app.menu_open(), "m mirrors Esc while help is open");
+    }
+
+    #[test]
+    fn uppercase_m_never_opens_the_menu() {
+        let (mut app, _) = make_app();
+        app.handle_key_event(key(KeyCode::Char('M'), KeyModifiers::SHIFT));
+        assert!(!app.menu_open(), "Shift+M acts as Esc, not the menu key");
+    }
+
+    #[test]
+    fn shift_m_closes_overlays_first_then_sorts_memory() {
+        let (mut app, _) = make_app();
+        app.handle_key_event(key(KeyCode::Char('m'), KeyModifiers::NONE));
+        assert!(app.menu_open());
+        app.handle_key_event(key(KeyCode::Char('M'), KeyModifiers::SHIFT));
+        assert!(!app.menu_open(), "Shift+M mirrors Esc");
+
+        app.handle_key_event(key(KeyCode::Char('M'), KeyModifiers::SHIFT));
+        assert_eq!(app.process_sort(), (ProcessSort::Mem, true));
+        let heaviest: Vec<u32> = app.visible_processes().iter().map(|p| p.pid).collect();
+        assert_eq!(heaviest, vec![102, 101, 100]);
+    }
+
+    #[test]
+    fn alt_f_filters_by_name_and_esc_clears_it() {
+        let (mut app, _) = make_app();
+        app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::ALT));
+        assert!(app.search_open());
+
+        type_text(&mut app, "proc1");
+        assert_eq!(app.search_query(), "proc1");
+        let visible: Vec<u32> = app.visible_processes().iter().map(|p| p.pid).collect();
+        assert_eq!(visible, vec![101]);
+
+        app.handle_key_event(key(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(!app.search_open());
+        assert_eq!(app.search_query(), "proc1", "Enter keeps the filter");
+
+        app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::ALT));
+        app.handle_key_event(key(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(!app.search_open());
+        assert_eq!(app.visible_processes().len(), 3, "Esc clears the filter");
+    }
+
+    #[test]
+    fn search_matches_a_numeric_pid() {
+        let (mut app, _) = make_app();
+        app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::ALT));
+        type_text(&mut app, "101");
+        let visible: Vec<u32> = app.visible_processes().iter().map(|p| p.pid).collect();
+        assert_eq!(visible, vec![101]);
+    }
+
+    #[test]
+    fn cursor_moves_and_marks_survive_sorting_and_filtering() {
+        let (mut app, _) = make_app();
+        app.handle_key_event(key(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(app.process_cursor(), 1);
+        app.handle_key_event(key(KeyCode::Char(' '), KeyModifiers::NONE));
+        assert!(app.process_marks().contains(&101));
+
+        app.handle_key_event(key(KeyCode::Char('p'), KeyModifiers::NONE));
+        assert_eq!(app.process_sort(), (ProcessSort::Pid, false));
+        assert!(app.process_marks().contains(&101));
+
+        app.handle_key_event(key(KeyCode::Char('f'), KeyModifiers::ALT));
+        type_text(&mut app, "proc2");
+        assert_eq!(
+            app.process_cursor(),
+            0,
+            "cursor clamps to the filtered rows"
+        );
+        assert!(app.process_marks().contains(&101));
+    }
+
+    #[test]
+    fn process_view_state_changes_the_frame_signature() {
+        let (mut app, _) = make_app();
+        let first = app.frame_signature();
+        app.handle_key_event(key(KeyCode::Char('p'), KeyModifiers::NONE));
+        assert_ne!(first, app.frame_signature(), "sort order redraws");
+        let sorted = app.frame_signature();
+        app.handle_key_event(key(KeyCode::Down, KeyModifiers::NONE));
+        assert_ne!(sorted, app.frame_signature(), "cursor redraws");
+        let cursor = app.frame_signature();
+        app.handle_key_event(key(KeyCode::Char(' '), KeyModifiers::NONE));
+        assert_ne!(cursor, app.frame_signature(), "marks redraw");
     }
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {

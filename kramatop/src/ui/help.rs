@@ -11,8 +11,8 @@ use crate::theme::{Theme, blend};
 const TARGET_WIDTH: u16 = 48;
 
 /// Key hints, padded so the description column lines up.
-const KEYS: [(&str, &str); 20] = [
-    ("m               ", "menu"),
+const KEYS: [(&str, &str); 25] = [
+    ("m               ", "menu / close overlay"),
     ("0               ", "process table"),
     ("1 / 5           ", "networking / graph"),
     ("2 / 6           ", "gpu / graph"),
@@ -22,7 +22,7 @@ const KEYS: [(&str, &str); 20] = [
     ("- / +           ", "refresh interval"),
     ("g               ", "focused action"),
     ("G               ", "graph style"),
-    ("f               ", "CPU graph temp / freq"),
+    ("f               ", "CPU graph usage / freq"),
     ("t               ", "theme"),
     ("q               ", "quit"),
     ("alt+arrows      ", "focus panel"),
@@ -32,6 +32,11 @@ const KEYS: [(&str, &str); 20] = [
     ("x / enter       ", "close / action"),
     ("r               ", "reset layout"),
     ("mouse           ", "drag edge resize, body swap"),
+    ("alt+f           ", "search processes"),
+    ("P/N/C/M/S       ", "sort process column"),
+    ("space           ", "mark process row"),
+    ("up/down, j/k    ", "move process cursor"),
+    ("shift+m         ", "close overlay (esc)"),
 ];
 
 const TARGET_HEIGHT: u16 = KEYS.len() as u16 + 3;

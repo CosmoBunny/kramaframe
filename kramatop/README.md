@@ -36,7 +36,7 @@ cargo build --release -p kramatop
 
 | Key | Action |
 | --- | --- |
-| `m` | Open/close the menu. |
+| `m` | Open/close the menu; when help is open it closes that instead, like `Esc`. |
 | `0` | Toggle the process table. |
 | `1` / `5` | Show networking as a panel / graph (press again to hide). |
 | `2` / `6` | Show GPU as a panel / graph. |
@@ -57,6 +57,11 @@ cargo build --release -p kramatop
 | `Enter` | Run the focused panel's action (detail/graph toggle, or menu for processes). |
 | `r` | Reset the layout to the balanced default tiling. |
 | Mouse | Click to focus, click `[X]` to close, click `[action]` to toggle, drag borders/corners to resize, drag the body onto another panel to swap. |
+| `Alt+F` | Search processes (name or PID); press it again to reverse the wipe, `Enter` keeps the filter, `Esc` clears it. |
+| `P` / `N` / `C` / `M` / `S` | Sort the process table by PID, name, CPU, memory or state; press the same letter again to flip the direction. |
+| `↑`/`↓`, `j`/`k` | Move the process cursor (when the process table has focus). |
+| `Space` | Mark or unmark the process under the cursor. |
+| `Shift+M` | Close the topmost overlay, like `Esc`. |
 | `q`, `Ctrl-C` | Quit. |
 | `↑`/`↓`, `Enter` | Navigate and toggle inside the menu. |
 
@@ -87,7 +92,14 @@ plots is reused between samples instead of rescanning history.
 
 The process `STATE` column is a five-step sparkline of recent activity: the
 state letter sets a baseline and relative CPU raises it, so a process climbs
-`▁▂▃▅▇` as it gets busier.
+`▁▂▃▅▇` as it gets busier. The active sort column is highlighted in the header
+with a `▲`/`▼` arrow. The cursor row is inverted and marked rows keep a tinted
+accent background across re-sorts and filters. `Alt+F` opens a one-line search
+field on the panel's bottom row: a right-to-left wipe with a fractional block
+edge reveals a gray surface, then the query (or an underlined `________`
+placeholder) fades in. The filter matches a name substring or a PID.
+`Shift+M` closes overlays, and the palette gained `text` and `surface` roles
+for primary text and raised neutral backgrounds.
 
 The CPU graph also carries a small thread box on its right with one line per
 core: the thread index on a light background, a gray-backed cyan usage
