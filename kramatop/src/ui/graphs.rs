@@ -96,7 +96,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme, kind: GraphKi
             theme,
         )
     } else if kind == GraphKind::Cpu {
-        let actions = ["freq", "detail"];
+        let actions = ["freq"];
         frame::render_full(
             buf,
             area,
@@ -1337,9 +1337,12 @@ mod tests {
         assert!(text.contains("65℃"), "thread temperature missing:\n{text}");
         assert!(text.contains("20%"), "thread usage missing:\n{text}");
         assert!(text.contains("80%"), "thread usage missing:\n{text}");
-        // The footer buttons are part of the panel chrome.
+        // The CPU graph is graph-only: it has [freq] but no [detail].
         assert!(text.contains("[freq]"), "freq button missing:\n{text}");
-        assert!(text.contains("[detail]"), "detail button missing:\n{text}");
+        assert!(
+            !text.contains("[detail]"),
+            "detail button should be gone:\n{text}"
+        );
     }
 
     #[test]

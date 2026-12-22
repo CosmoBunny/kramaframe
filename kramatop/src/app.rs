@@ -1893,6 +1893,19 @@ mod tests {
         app.handle_key(KeyCode::Char('5'));
         assert!(app.panels().is_shown(Panel::Disk));
         assert_eq!(app.focused_panel(), Panel::Disk, "opened panel is focused");
+        for _ in 0..30 {
+            app.tick(Duration::from_millis(16));
+        }
+        assert!(
+            (app.focus_progress(Panel::Disk) - 1.0).abs() < 1e-3,
+            "focus progress = {}",
+            app.focus_progress(Panel::Disk)
+        );
+        assert!(
+            (app.panel_alpha(Panel::Disk) - 1.0).abs() < 1e-3,
+            "panel alpha = {}",
+            app.panel_alpha(Panel::Disk)
+        );
         app.handle_key(KeyCode::Char('5'));
         assert!(!app.panels().is_shown(Panel::Disk));
         assert_ne!(app.focused_panel(), Panel::Disk, "hidden panel loses focus");
