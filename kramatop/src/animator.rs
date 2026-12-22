@@ -23,7 +23,7 @@ impl Animator {
             krama: btkramaframe!(<TRES16Bits, i16>
                 "help" EaseOut [0] 0.18 s;
                 "menu" EaseOut [0] 0.16 s;
-                "search" Linear [0] 0.18 s;
+                "search" Linear [0] 0.5 s;
                 "layout" EaseInOut [0] 0.22 s;
                 "bars" EaseOut [0] 1.0 s;
                 "panel" EaseOut [0, 1, 2, 3, 4, 5] 0.18 s;
