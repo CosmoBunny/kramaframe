@@ -66,6 +66,8 @@ pub struct ProcessInfo {
     pub cpu: f32,
     pub memory: u64,
     pub state: char,
+    /// Recent activity levels (`0..=7`, oldest first) for the state sparkline.
+    pub activity: [u8; 5],
 }
 
 /// Everything sampled in one refresh.

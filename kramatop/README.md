@@ -79,7 +79,14 @@ and labels are eased from the same values so numbers and bars stay in sync.
 Graph panels auto-range from the retained history: the left axis shows the
 usage or rate scale (always from `0`), the right axis the secondary scale
 (temperature, cached memory or peak rate) between its observed minimum and
-maximum. Ranges are recomputed once per sample, never per frame.
+maximum. Ranges are recomputed once per sample, never per frame. Samples are
+placed by time over a fixed 60 s window, so the plot scrolls with the clock
+even between samples instead of jumping when a sample arrives; each graph
+reuses a ring of rendered columns rather than rescanning history.
+
+The process `STATE` column is a five-step sparkline of recent activity: the
+state letter sets a baseline and relative CPU raises it, so a process climbs
+`▁▂▃▅▇` as it gets busier.
 
 Memory sizes and network rates use aligned `K`/`M`/`G`/`T` columns
 (`43.4    K`, `222.4   M`) instead of `KiB`/`MiB` suffixes.

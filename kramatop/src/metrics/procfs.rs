@@ -41,6 +41,65 @@ struct CpuTimes {
     idle: u64,
 }
 
+/// Recent activity of one process, smoothed so the sparkline does not flicker.
+#[derive(Clone, Copy, Debug)]
+struct Activity {
+    /// Exponential moving average of the score, `0..=1`.
+    ema: f32,
+    /// Levels of the last five scans, as a ring.
+    ring: [u8; 5],
+    head: usize,
+}
+
+impl Activity {
+    fn new(score: f32) -> Self {
+        let level = level(score);
+        Self {
+            ema: score,
+            ring: [level; 5],
+            head: 0,
+        }
+    }
+
+    fn push(&mut self, score: f32) {
+        // Mostly history, some new value: a short spike still shows.
+        self.ema = self.ema * 0.55 + score * 0.45;
+        self.ring[self.head] = level(self.ema);
+        self.head = (self.head + 1) % self.ring.len();
+    }
+
+    /// Oldest to newest, ready for left-to-right drawing.
+    fn ordered(&self) -> [u8; 5] {
+        let mut out = [0; 5];
+        for (index, slot) in out.iter_mut().enumerate() {
+            *slot = self.ring[(self.head + index) % self.ring.len()];
+        }
+        out
+    }
+}
+
+fn level(score: f32) -> u8 {
+    (score.clamp(0.0, 1.0) * 7.0).round() as u8
+}
+
+/// Activeness from state and CPU relative to the busiest process.
+///
+/// CPU dominates (a busy process always outranks an idle one of any state),
+/// while the state scales how much of that usage counts as activity.
+fn activity_score(state: char, cpu: f32, max_cpu: f32) -> f32 {
+    let state_weight = match state {
+        'R' => 1.0,  // running
+        'D' => 0.9,  // uninterruptible
+        'Z' => 0.75, // zombie
+        'T' => 0.65, // stopped
+        'S' => 0.55, // sleeping
+        'I' => 0.4,  // idle kernel thread
+        _ => 0.5,
+    };
+    let share = (cpu / max_cpu.max(0.1)).clamp(0.0, 1.0).sqrt();
+    (share * (0.35 + 0.65 * state_weight)).clamp(0.0, 1.0)
+}
+
 /// One parsed `/proc/<pid>/stat` line.
 #[derive(Clone, Debug, PartialEq)]
 struct ProcessStat {
@@ -86,6 +145,8 @@ pub struct Procfs {
     cached_processes: Vec<ProcessInfo>,
     /// Rows the process panel can show, set by the UI.
     process_rows: usize,
+    /// Smoothed activeness history per pid.
+    activity: HashMap<u32, Activity>,
 }
 
 impl Procfs {
@@ -107,6 +168,7 @@ impl Procfs {
             process_total_delta: 0,
             cached_processes: Vec::new(),
             process_rows: MAX_PROCESSES,
+            activity: HashMap::new(),
         }
     }
 
@@ -223,6 +285,19 @@ impl Procfs {
         std::mem::swap(&mut self.prev_procs, &mut current);
         self.process_map = current;
 
+        // Update the activity rings and forget exited pids. The hottest
+        // process defines the scale, so the sparkline is relative.
+        let max_cpu = stats.iter().map(|stat| stat.cpu).fold(0.0, f32::max);
+        for stat in &stats {
+            let score = activity_score(stat.state, stat.cpu, max_cpu);
+            self.activity
+                .entry(stat.pid)
+                .and_modify(|activity| activity.push(score))
+                .or_insert_with(|| Activity::new(score));
+        }
+        self.activity
+            .retain(|pid, _| self.prev_procs.contains_key(pid));
+
         stats.sort_by(|a, b| {
             b.cpu
                 .partial_cmp(&a.cpu)
@@ -251,6 +326,11 @@ impl Procfs {
                 cpu: stat.cpu,
                 memory: stat.memory,
                 state: stat.state,
+                activity: self
+                    .activity
+                    .get(&stat.pid)
+                    .map(Activity::ordered)
+                    .unwrap_or([0; 5]),
             })
             .collect();
         // `drain` kept the capacity; hand the empty vector back.
@@ -796,6 +876,26 @@ Cached:          150 kB
         // Re-enabling starts from a clean delta map.
         procfs.set_process_active(true);
         assert!(procfs.prev_procs.is_empty());
+    }
+
+    #[test]
+    fn activity_ranks_cpu_then_state() {
+        assert_eq!(activity_score('R', 0.0, 100.0), 0.0);
+        assert!(activity_score('R', 80.0, 100.0) > activity_score('R', 20.0, 100.0));
+        assert!(activity_score('R', 50.0, 100.0) > activity_score('S', 50.0, 100.0));
+        // A busy sleeper still outranks an idle runner.
+        assert!(activity_score('S', 100.0, 100.0) > activity_score('R', 1.0, 100.0));
+    }
+
+    #[test]
+    fn activity_ring_keeps_the_newest_levels() {
+        let mut activity = Activity::new(0.0);
+        for score in [0.2, 0.5, 0.8, 1.0] {
+            activity.push(score);
+        }
+        let levels = activity.ordered();
+        assert_eq!(levels[4], level(activity.ema));
+        assert!(levels[4] > levels[0], "the ring should have advanced");
     }
 
     #[test]

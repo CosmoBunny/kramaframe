@@ -18,26 +18,81 @@ pub const CAPACITY: usize = 512;
 /// A fixed-capacity ring of `f32` samples.
 pub struct Series {
     data: Vec<f32>,
+    /// Sample time in milliseconds, parallel to `data`.
+    times: Vec<u64>,
     head: usize,
     len: usize,
+    /// Time of the newest sample, used by the timestamp-free [`push`].
+    last_time: u64,
 }
 
 impl Series {
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             data: vec![0.0; capacity],
+            times: vec![0; capacity],
             head: 0,
             len: 0,
+            last_time: 0,
         }
     }
 
+    /// Pushes a sample one second after the previous one. Tests and callers
+    /// without a clock use this; the app pushes real timestamps.
+    #[cfg(test)]
     pub fn push(&mut self, value: f32) {
+        let time = self.last_time.saturating_add(1000);
+        self.push_at(value, time);
+    }
+
+    /// Pushes a sample taken at `time_ms`.
+    pub fn push_at(&mut self, value: f32, time_ms: u64) {
         if self.data.is_empty() {
             return;
         }
         self.data[self.head] = value;
+        self.times[self.head] = time_ms;
+        self.last_time = time_ms;
         self.head = (self.head + 1) % self.data.len();
         self.len = (self.len + 1).min(self.data.len());
+    }
+
+    /// Time of the sample at `index`, `0` being the oldest retained.
+    pub fn time_at(&self, index: usize) -> Option<u64> {
+        if index >= self.len {
+            return None;
+        }
+        let start = (self.head + self.data.len() - self.len) % self.data.len();
+        Some(self.times[(start + index) % self.data.len()])
+    }
+
+    /// Folds the retained samples into `out` by time: column `i` covers the
+    /// slice of `window_ms` ending at `now_ms`, and takes the maximum sample
+    /// that falls inside it. Samples older than the window are dropped.
+    pub fn columns(&self, width: usize, now_ms: u64, window_ms: u64, out: &mut [f32]) {
+        out.fill(0.0);
+        if width == 0 || window_ms == 0 || self.len == 0 {
+            return;
+        }
+        let out = &mut out[..width];
+        for index in 0..self.len {
+            let Some(time) = self.time_at(index) else {
+                continue;
+            };
+            // Distance from the left edge of the window. The newest sample is
+            // at the right edge even before the window has filled up.
+            let offset = time as i64 + window_ms as i64 - now_ms as i64;
+            if offset < 0 {
+                continue;
+            }
+            // Future samples (clock skew) clamp to the newest column.
+            let offset = (offset as u64).min(window_ms.saturating_sub(1));
+            let column = (offset.saturating_mul(width as u64) / window_ms) as usize;
+            let column = column.min(width - 1);
+            if let Some(value) = self.get(index) {
+                out[column] = out[column].max(value);
+            }
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -72,6 +127,7 @@ impl Series {
 
     /// Value at `fraction` (`0..=1`) through the retained window, for graphs
     /// that draw fewer columns than there are samples.
+    #[cfg(test)]
     pub fn at_fraction(&self, fraction: f32) -> f32 {
         if self.len == 0 {
             return 0.0;
@@ -243,6 +299,8 @@ pub struct History {
     /// Incremented on every push, so the renderer can tell when the graphs
     /// have new data even if the quantized snapshot values did not change.
     generation: u64,
+    /// Time of the newest sample, in milliseconds.
+    clock: u64,
     /// Ring of rendered plot buffers. A graph is a pure function of its
     /// history, geometry, style and theme, so animation frames reuse the
     /// last render instead of repeating it.
@@ -269,38 +327,50 @@ impl History {
             range_cached: Range::ZERO,
             range_net: Range::ZERO,
             range_gpu: Range::ZERO,
+            clock: 0,
             generation: 0,
             plot_cache: RefCell::new(vec![None; PLOT_CACHE_SLOTS]),
             plot_cache_next: Cell::new(0),
         }
     }
 
-    /// Records one sample into every series.
+    /// Records one sample, one second after the previous one.
+    #[cfg(test)]
     pub fn push(&mut self, snapshot: &SystemSnapshot) {
-        self.cpu.push(snapshot.cpu.total);
-        self.cpu_temp.push(
+        let now = self.clock.saturating_add(1000);
+        self.push_at(snapshot, now);
+    }
+
+    /// Records one sample taken at `now_ms` into every series.
+    pub fn push_at(&mut self, snapshot: &SystemSnapshot, now_ms: u64) {
+        self.clock = now_ms;
+        self.cpu.push_at(snapshot.cpu.total, now_ms);
+        self.cpu_temp.push_at(
             snapshot
                 .cpu
                 .temp_c
                 .map(|t| (t / 100.0).clamp(0.0, 1.0))
                 .unwrap_or(0.0),
+            now_ms,
         );
 
         while self.cores.len() < snapshot.cpu.cores.len() {
             self.cores.push(Series::default());
         }
         for (line, &value) in self.cores.iter_mut().zip(&snapshot.cpu.cores) {
-            line.push(value);
+            line.push_at(value, now_ms);
         }
 
         let memory = snapshot.memory;
         self.ram_total = memory.total;
-        self.ram.push(ratio(memory.used, memory.total));
-        self.ram_cached.push(ratio(memory.cached, memory.total));
-        self.swap.push(ratio(memory.swap_used, memory.swap_total));
-        self.net_rx.push(snapshot.net.rx_rate);
-        self.net_tx.push(snapshot.net.tx_rate);
-        self.gpu.push(snapshot.gpu.usage.unwrap_or(0.0));
+        self.ram.push_at(ratio(memory.used, memory.total), now_ms);
+        self.ram_cached
+            .push_at(ratio(memory.cached, memory.total), now_ms);
+        self.swap
+            .push_at(ratio(memory.swap_used, memory.swap_total), now_ms);
+        self.net_rx.push_at(snapshot.net.rx_rate, now_ms);
+        self.net_tx.push_at(snapshot.net.tx_rate, now_ms);
+        self.gpu.push_at(snapshot.gpu.usage.unwrap_or(0.0), now_ms);
         self.recompute_ranges();
         self.generation = self.generation.wrapping_add(1);
     }
@@ -435,6 +505,24 @@ mod tests {
         assert_eq!(series.max(), 0.9);
         assert_eq!(series.at_fraction(0.0), 0.5);
         assert_eq!(series.at_fraction(1.0), 0.9);
+    }
+
+    #[test]
+    fn columns_follow_time_not_sample_count() {
+        let mut series = Series::with_capacity(8);
+        series.push_at(1.0, 0);
+        series.push_at(2.0, 1000);
+        series.push_at(3.0, 2000);
+        series.push_at(9.0, 1500); // same column as 1000..2000: max wins
+
+        let mut out = [0.0; 4];
+        // Window 0..=4000, ending now.
+        series.columns(4, 4000, 4000, &mut out);
+        assert_eq!(out, [1.0, 9.0, 3.0, 0.0]);
+
+        // Time moved on: old samples expire instead of stretching.
+        series.columns(4, 20_000, 4000, &mut out);
+        assert_eq!(out, [0.0; 4]);
     }
 
     #[test]

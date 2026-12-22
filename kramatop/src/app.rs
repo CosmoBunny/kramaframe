@@ -72,6 +72,8 @@ pub struct App {
     custom_layout: bool,
     /// Whether the session file needs a rewrite after a layout change.
     session_dirty: bool,
+    /// Monotonic time since startup, used to place samples on graph axes.
+    elapsed: Duration,
     /// Per-section timings collected for `--profile`.
     profile: Profile,
     focused: Panel,
@@ -113,7 +115,7 @@ impl App {
         }
 
         let mut history = History::new();
-        history.push(&snapshot);
+        history.push_at(&snapshot, 0);
 
         let bars = Bars::new(&snapshot);
         let mut displayed = BarValues::from_snapshot(&snapshot);
@@ -135,6 +137,7 @@ impl App {
             displayed,
             custom_layout: false,
             session_dirty: false,
+            elapsed: Duration::ZERO,
             profile: Profile::default(),
             focused: Panel::Process,
             drag: None,
@@ -185,6 +188,7 @@ impl App {
 
     /// Advances animations and samples metrics when the interval elapsed.
     pub fn tick(&mut self, dt: Duration) {
+        self.elapsed += dt;
         let start = self.start_timer();
         let animation_dt = dt.min(MAX_ANIMATION_STEP);
         if self.config.animations {
@@ -208,7 +212,8 @@ impl App {
         if self.since_sample >= self.config.interval {
             let start = self.start_timer();
             self.snapshot = self.metrics.sample();
-            self.history.push(&self.snapshot);
+            self.history
+                .push_at(&self.snapshot, self.elapsed.as_millis() as u64);
             self.since_sample = Duration::ZERO;
             self.bars.retarget(&self.displayed, &self.snapshot);
             if self.config.animations {
@@ -810,6 +815,11 @@ impl App {
         &self.history
     }
 
+    /// Time since startup, driving the time-based graph axes.
+    pub fn elapsed(&self) -> Duration {
+        self.elapsed
+    }
+
     pub fn interval(&self) -> Duration {
         self.config.interval
     }
@@ -1247,6 +1257,7 @@ mod tests {
                     cpu: i as f32 / 10.0,
                     memory: 1_000 * u64::from(i + 1),
                     state: 'S',
+                    activity: [0; 5],
                 })
                 .collect(),
             ..Default::default()

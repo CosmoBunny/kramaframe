@@ -5,6 +5,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Color;
 
 use crate::config::GraphStyle;
+#[cfg(test)]
 use crate::history::Series;
 
 /// Blank braille cell (all dots cleared) that dot patterns are added to.
@@ -37,8 +38,16 @@ const UPPER_LEFT: [char; 3] = ['🭞', '🭜', '🭘'];
 const FLAT_SLOPE: f32 = 0.05;
 
 /// One plotted line: a series and the colours it is drawn in.
+pub enum Samples<'a> {
+    /// A history series, mapped across the plot width by sample count.
+    #[cfg(test)]
+    Series(&'a Series),
+    /// Column maxima already laid out in time, one per dot column.
+    Columns(&'a [f32]),
+}
+
 pub struct Line<'a> {
-    pub series: &'a Series,
+    pub samples: Samples<'a>,
     /// Colour at the top edge of the fill.
     pub color: Color,
     /// Colour near the baseline.
@@ -113,7 +122,8 @@ fn render_braille(
                 let mut line_mask = 0_u8;
                 for (dc, bits) in DOT_BITS.iter().enumerate() {
                     let dot_col = col as usize * 2 + dc;
-                    let filled = filled_rows(line.series, dot_col, dot_width, dot_height, min, max);
+                    let filled =
+                        filled_rows(&line.samples, dot_col, dot_width, dot_height, min, max);
                     for (r, &bit) in bits.iter().enumerate() {
                         let dot_row = row as usize * 4 + r;
                         let from_anchor = if flipped {
@@ -170,7 +180,7 @@ fn render_levels(
             let mut color = None;
             let mut slope = 0.0_f32;
             for line in lines {
-                let fraction = column_fraction(line.series, col as usize, width, min, max);
+                let fraction = column_fraction(&line.samples, col as usize, width, min, max);
                 let filled = (fraction * sub_height as f32).ceil() as usize;
                 let cell_level = cell_level(filled, row, area.height, SUBROWS, flipped);
                 if cell_level == 0 {
@@ -178,10 +188,15 @@ fn render_levels(
                 }
                 level = level.max(cell_level);
                 color = Some(blend(line.low, line.color, t));
-                let prev =
-                    column_fraction(line.series, col.saturating_sub(1) as usize, width, min, max);
+                let prev = column_fraction(
+                    &line.samples,
+                    col.saturating_sub(1) as usize,
+                    width,
+                    min,
+                    max,
+                );
                 let next = column_fraction(
-                    line.series,
+                    &line.samples,
                     (col as usize + 1).min(width - 1),
                     width,
                     min,
@@ -223,7 +238,7 @@ fn render_quadrants(
                 let mut line_mask = 0_u8;
                 for dc in 0..2 {
                     let sub_col = col as usize * 2 + dc;
-                    let fraction = column_fraction(line.series, sub_col, sub_width, min, max);
+                    let fraction = column_fraction(&line.samples, sub_col, sub_width, min, max);
                     let filled = (fraction * sub_height as f32).ceil() as usize;
                     let (top, bottom) = if flipped {
                         (row as usize * 2, row as usize * 2 + 1)
@@ -370,20 +385,20 @@ fn legacy_glyph(level: usize, slope: f32, flipped: bool) -> char {
 /// Number of dot rows (counted from the anchor) covered by the sample at
 /// `dot_col`, scaled by `max` and clamped to `0..=dot_height`.
 fn filled_rows(
-    series: &Series,
+    samples: &Samples<'_>,
     dot_col: usize,
     dot_width: usize,
     dot_height: usize,
     min: f32,
     max: f32,
 ) -> usize {
-    let value = column_fraction(series, dot_col, dot_width, min, max);
+    let value = column_fraction(samples, dot_col, dot_width, min, max);
     (value * dot_height as f32).ceil() as usize
 }
 
 /// Normalized (`0..=1`) sample value for one column, with NaNs treated as 0.
-fn column_fraction(series: &Series, col: usize, width: usize, min: f32, max: f32) -> f32 {
-    let raw = column_value(series, col, width);
+fn column_fraction(samples: &Samples<'_>, col: usize, width: usize, min: f32, max: f32) -> f32 {
+    let raw = column_value(samples, col, width);
     let value = if max > min {
         (raw - min) / (max - min)
     } else if max > 0.0 {
@@ -403,7 +418,22 @@ fn column_fraction(series: &Series, col: usize, width: usize, min: f32, max: f32
 /// With at least one sample per column, the column takes the maximum of the
 /// samples mapped onto it so spikes are never dropped. With fewer samples than
 /// columns, the series is stretched across the width.
-fn column_value(series: &Series, dot_col: usize, dot_width: usize) -> f32 {
+fn column_value(samples: &Samples<'_>, dot_col: usize, _dot_width: usize) -> f32 {
+    match samples {
+        Samples::Columns(columns) => {
+            if columns.is_empty() {
+                return 0.0;
+            }
+            columns[dot_col.min(columns.len() - 1)]
+        }
+        #[cfg(test)]
+        Samples::Series(series) => column_value_from_series(series, dot_col, _dot_width),
+    }
+}
+
+/// Sample-count mapping kept for the renderer's unit tests.
+#[cfg(test)]
+fn column_value_from_series(series: &Series, dot_col: usize, dot_width: usize) -> f32 {
     let samples = series.len();
     if samples == 0 || dot_width == 0 {
         return 0.0;
@@ -451,7 +481,7 @@ mod tests {
 
     fn line(series: &Series, color: Color) -> Line<'_> {
         Line {
-            series,
+            samples: Samples::Series(series),
             color,
             low: Color::Reset,
         }
@@ -459,7 +489,7 @@ mod tests {
 
     fn gradient_line(series: &Series) -> Line<'_> {
         Line {
-            series,
+            samples: Samples::Series(series),
             color: Color::Rgb(255, 255, 255),
             low: Color::Rgb(0, 0, 0),
         }
@@ -467,6 +497,16 @@ mod tests {
 
     fn is_blank(cell: &ratatui::buffer::Cell) -> bool {
         cell.symbol() == " "
+    }
+
+    #[test]
+    fn precomputed_columns_are_read_directly() {
+        let columns = [0.0, 0.25, 0.5, 1.0];
+        let samples = Samples::Columns(&columns);
+        assert_eq!(column_value(&samples, 0, 4), 0.0);
+        assert_eq!(column_value(&samples, 2, 4), 0.5);
+        // Out-of-range dot columns clamp to the newest value.
+        assert_eq!(column_value(&samples, 99, 4), 1.0);
     }
 
     #[test]

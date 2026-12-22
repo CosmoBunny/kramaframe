@@ -17,7 +17,7 @@ use crate::history::{History, NET_FLOOR, Series};
 use crate::layout::Panel;
 use crate::theme::{Theme, blend};
 use crate::ui::frame;
-use crate::ui::graph::{self, Line};
+use crate::ui::graph::{self, Line, Samples};
 use crate::ui::memory::human_bytes;
 
 /// Most per-core lines drawn in the CPU graph.
@@ -28,6 +28,10 @@ const GIB: f32 = 1024.0 * 1024.0 * 1024.0;
 
 /// A label stored without allocating.
 type Label = SmallStr<24>;
+
+/// Graph x-axis window. Fixed in seconds so the plot speed does not depend on
+/// the sampling interval.
+const WINDOW_MS: u64 = 60_000;
 
 /// Which history a graph panel shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +71,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme, kind: GraphKi
     let history = app.history();
     let style = app.graph_style();
     let snapshot = app.snapshot();
+    let now = app.elapsed().as_millis() as u64;
 
     // Current values live in the title so they never collide with the axis
     // labels in the plot area.
@@ -117,7 +122,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme, kind: GraphKi
 
     // Graphs only change when a sample is pushed (or the panel, style or
     // theme changes). Animation frames reuse the last rendered plot.
-    let key = plot_key(history, kind, inner, style, theme);
+    let key = plot_key(history, kind, inner, style, theme, now);
     let cached = history.cached_plot(key, |cached| {
         if let Some(cached) = cached {
             blit(buf, cached, inner);
@@ -132,7 +137,16 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme, kind: GraphKi
 
     let local = Rect::new(0, 0, inner.width, inner.height);
     let mut scratch = Buffer::empty(local);
-    render_content(&mut scratch, local, theme, kind, history, style, snapshot);
+    render_content(
+        &mut scratch,
+        local,
+        theme,
+        kind,
+        history,
+        style,
+        snapshot,
+        now,
+    );
     history.store_plot(key, scratch.clone());
     blit(buf, &scratch, inner);
 }
@@ -157,6 +171,7 @@ fn plot_key(
     inner: Rect,
     style: crate::config::GraphStyle,
     theme: &Theme,
+    now_ms: u64,
 ) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     let mut mix = |value: u64| {
@@ -182,6 +197,9 @@ fn plot_key(
     mix(u64::from(inner.width));
     mix(u64::from(inner.height));
     mix(history.generation());
+    // Re-render only when the time axis has shifted by a dot column.
+    let bucket = (WINDOW_MS / (u64::from(inner.width.max(1)) * 2)).max(1);
+    mix(now_ms / bucket);
     hash
 }
 
@@ -196,6 +214,7 @@ fn color_key(color: Color) -> u64 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_content(
     buf: &mut Buffer,
     inner: Rect,
@@ -204,6 +223,7 @@ fn render_content(
     history: &History,
     style: crate::config::GraphStyle,
     snapshot: &crate::metrics::SystemSnapshot,
+    now: u64,
 ) {
     match kind {
         GraphKind::Cpu => {
@@ -233,18 +253,24 @@ fn render_content(
             );
 
             let (top, bottom) = if show_temp {
-                let (top, bottom) = mirrored(plot);
-                draw_divider(buf, plot, top.bottom(), theme);
-                (top, bottom)
+                halves(plot)
             } else {
                 (plot, Rect::default())
             };
 
+            let dot_width = column_width(top, style);
+            let total_columns = columns(&history.cpu, dot_width, now);
+            let core_columns: Vec<Vec<f32>> = history
+                .cores
+                .iter()
+                .take(MAX_CORES)
+                .map(|core| columns(core, dot_width, now))
+                .collect();
             let tints = core_tints(theme, history.cores.len());
-            let mut lines = Vec::with_capacity(1 + MAX_CORES);
-            lines.push(line(&history.cpu, theme.accent, theme));
-            for (core, tint) in history.cores.iter().take(MAX_CORES).zip(tints) {
-                lines.push(line(core, tint, theme));
+            let mut lines = Vec::with_capacity(1 + core_columns.len());
+            lines.push(line_from(&total_columns, theme.accent, theme));
+            for (core_columns, tint) in core_columns.iter().zip(tints) {
+                lines.push(line_from(core_columns, tint, theme));
             }
             graph::render_ranged(
                 buf,
@@ -257,7 +283,8 @@ fn render_content(
             );
 
             if show_temp && bottom.height > 0 {
-                let temp = [line(&history.cpu_temp, theme.secondary, theme)];
+                let temp_columns = columns(&history.cpu_temp, column_width(bottom, style), now);
+                let temp = [line_from(&temp_columns, theme.secondary, theme)];
                 graph::render_ranged(
                     buf,
                     bottom,
@@ -296,17 +323,16 @@ fn render_content(
             );
 
             let (top, bottom) = if show_cached {
-                let (top, bottom) = mirrored(plot);
-                draw_divider(buf, plot, top.bottom(), theme);
-                (top, bottom)
+                halves(plot)
             } else {
                 (plot, Rect::default())
             };
 
+            let ram_columns = columns(&history.ram, column_width(top, style), now);
             graph::render_ranged(
                 buf,
                 top,
-                &[line(&history.ram, theme.accent, theme)],
+                &[line_from(&ram_columns, theme.accent, theme)],
                 ram_range.min / 100.0,
                 (ram_range.max / 100.0).max(0.01),
                 style,
@@ -322,10 +348,11 @@ fn render_content(
                 } else {
                     (0.0, 1.0)
                 };
+                let cached_columns = columns(&history.ram_cached, column_width(bottom, style), now);
                 graph::render_ranged(
                     buf,
                     bottom,
-                    &[line(&history.ram_cached, theme.secondary, theme)],
+                    &[line_from(&cached_columns, theme.secondary, theme)],
                     cached_min,
                     cached_max,
                     style,
@@ -354,22 +381,23 @@ fn render_content(
             );
 
             // Upper half: received. Lower half: transmitted.
-            let (top, bottom) = mirrored(plot);
-            draw_divider(buf, plot, top.bottom(), theme);
+            let (top, bottom) = halves(plot);
             let scale = net_scale(history);
+            let rx_columns = columns(&history.net_rx, column_width(top, style), now);
             graph::render_styled(
                 buf,
                 top,
-                &[line(&history.net_rx, theme.accent, theme)],
+                &[line_from(&rx_columns, theme.accent, theme)],
                 scale,
                 style,
                 false,
             );
             if bottom.height > 0 {
+                let tx_columns = columns(&history.net_tx, column_width(bottom, style), now);
                 graph::render_styled(
                     buf,
                     bottom,
-                    &[line(&history.net_tx, theme.secondary, theme)],
+                    &[line_from(&tx_columns, theme.secondary, theme)],
                     scale,
                     style,
                     true,
@@ -403,10 +431,11 @@ fn render_content(
                     theme.dim,
                 );
 
+                let gpu_columns = columns(&history.gpu, column_width(plot, style), now);
                 graph::render_ranged(
                     buf,
                     plot,
-                    &[line(&history.gpu, theme.accent, theme)],
+                    &[line_from(&gpu_columns, theme.accent, theme)],
                     gpu_range.min / 100.0,
                     (gpu_range.max / 100.0).max(0.01),
                     style,
@@ -489,13 +518,16 @@ fn draw_axes(
     let right_width = text_width(labels[2]).max(text_width(labels[3]));
     let axes = layout_axes(area, left_width, right_width);
 
+    // Labels sit on the outer edge and on the division: each mirrored graph
+    // starts at the middle, not at the panel's bottom or top.
+    let middle = axes.plot.height.saturating_sub(1) / 2;
     if axes.left.width > 0 && axes.left.height > 0 {
         draw_axis_text(buf, axes.left, 0, labels[0], left_color, false);
-        draw_axis_text(buf, axes.left, axes.left.height - 1, labels[1], dim, false);
+        draw_axis_text(buf, axes.left, middle, labels[1], dim, false);
     }
     if axes.right.width > 0 && axes.right.height > 0 {
         draw_axis_text(buf, axes.right, 0, labels[2], right_color, true);
-        draw_axis_text(buf, axes.right, axes.right.height - 1, labels[3], dim, true);
+        draw_axis_text(buf, axes.right, middle, labels[3], dim, true);
     }
     axes.plot
 }
@@ -569,45 +601,29 @@ fn gib_label(gib: f32) -> Label {
     bytes_label(bytes)
 }
 
-/// Like [`halves`], but leaves one row between the two graphs for a divider
-/// when the area is tall enough. Shorter areas keep the old split.
-fn mirrored(area: Rect) -> (Rect, Rect) {
-    if area.height < 7 {
-        return halves(area);
-    }
-    let top_height = (area.height - 1) / 2;
-    (
-        Rect {
-            height: top_height,
-            ..area
-        },
-        Rect {
-            y: area.y + top_height + 1,
-            height: area.height - top_height - 1,
-            ..area
-        },
-    )
-}
-
-/// Dim rule marking the division between the two mirrored graphs.
-fn draw_divider(buf: &mut Buffer, area: Rect, row: u16, theme: &Theme) {
-    if area.width == 0 || row >= area.bottom() {
-        return;
-    }
-    let style = Style::default().fg(theme.dim);
-    for x in area.x..area.right() {
-        let cell = &mut buf[(x, row)];
-        cell.set_symbol("─");
-        cell.set_style(style);
+/// Number of dot columns a graph style samples per cell row.
+fn column_width(area: Rect, style: crate::config::GraphStyle) -> usize {
+    match style {
+        crate::config::GraphStyle::Braille | crate::config::GraphStyle::Quadrants => {
+            area.width as usize * 2
+        }
+        _ => area.width as usize,
     }
 }
 
-/// A graph line whose fill fades from a dim baseline up to `color`.
-fn line<'a>(series: &'a Series, color: Color, theme: &Theme) -> Line<'a> {
+/// Folds `series` into one value per dot column over the time window.
+fn columns(series: &Series, width: usize, now: u64) -> Vec<f32> {
+    let mut out = vec![0.0; width];
+    series.columns(width, now, WINDOW_MS, &mut out);
+    out
+}
+
+/// A line drawn from precomputed time columns.
+fn line_from<'a>(columns: &'a [f32], color: Color, theme: &Theme) -> Line<'a> {
     Line {
-        series,
+        samples: Samples::Columns(columns),
         color,
-        low: blend(theme.background, color, 0.2),
+        low: theme.background,
     }
 }
 
@@ -809,6 +825,30 @@ mod tests {
         };
         let text = render_to_string(&app(snapshot), 40, 12, GraphKind::Cpu);
         assert!(text.contains("CPU GRAPH 50% 65°C"));
+    }
+
+    #[test]
+    fn graph_flows_with_time_without_new_samples() {
+        let snapshot = SystemSnapshot {
+            cpu: CpuSnapshot {
+                total: 0.5,
+                cores: vec![0.4, 0.6],
+                frequency_mhz: 0,
+                temp_c: Some(60.0),
+            },
+            ..SystemSnapshot::default()
+        };
+        let config = Config {
+            // Long interval: only the time axis moves.
+            interval: std::time::Duration::from_secs(60),
+            ..Config::default()
+        };
+        let mut app = App::new(Box::new(FixedMetrics(snapshot)), config);
+        let before = render_to_string(&app, 80, 24, GraphKind::Cpu);
+        app.tick(std::time::Duration::from_secs(5));
+        assert_eq!(app.history().generation(), 1, "no new sample yet");
+        let after = render_to_string(&app, 80, 24, GraphKind::Cpu);
+        assert_ne!(before, after, "the graph should scroll with time");
     }
 
     #[test]
