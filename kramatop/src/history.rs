@@ -66,31 +66,37 @@ impl Series {
         Some(self.times[(start + index) % self.data.len()])
     }
 
-    /// Folds the retained samples into `out` by time: column `i` covers the
-    /// slice of `window_ms` ending at `now_ms`, and takes the maximum sample
-    /// that falls inside it. Samples older than the window are dropped.
+    /// Folds the retained samples into `out` by time: column `i` is the
+    /// sample held at that instant, so the result is a continuous strip
+    /// instead of isolated spikes. Samples older than the window expire.
     pub fn columns(&self, width: usize, now_ms: u64, window_ms: u64, out: &mut [f32]) {
         out.fill(0.0);
         if width == 0 || window_ms == 0 || self.len == 0 {
             return;
         }
         let out = &mut out[..width];
-        for index in 0..self.len {
-            let Some(time) = self.time_at(index) else {
-                continue;
-            };
-            // Distance from the left edge of the window. The newest sample is
-            // at the right edge even before the window has filled up.
-            let offset = time as i64 + window_ms as i64 - now_ms as i64;
-            if offset < 0 {
-                continue;
+        let start = now_ms.saturating_sub(window_ms);
+        let mut next = 0;
+        let mut held: Option<(u64, f32)> = None;
+
+        for (column, slot) in out.iter_mut().enumerate() {
+            let time = start + (column as u64 * window_ms / width as u64);
+            while next < self.len {
+                let Some(sample_time) = self.time_at(next) else {
+                    break;
+                };
+                if sample_time > time {
+                    break;
+                }
+                held = Some((sample_time, self.get(next).unwrap_or(0.0)));
+                next += 1;
             }
-            // Future samples (clock skew) clamp to the newest column.
-            let offset = (offset as u64).min(window_ms.saturating_sub(1));
-            let column = (offset.saturating_mul(width as u64) / window_ms) as usize;
-            let column = column.min(width - 1);
-            if let Some(value) = self.get(index) {
-                out[column] = out[column].max(value);
+            // A held value older than the whole window has scrolled out.
+            if held.is_some_and(|(held_time, _)| held_time + window_ms < now_ms) {
+                held = None;
+            }
+            if let Some((_, value)) = held {
+                *slot = value;
             }
         }
     }
@@ -512,17 +518,27 @@ mod tests {
         let mut series = Series::with_capacity(8);
         series.push_at(1.0, 0);
         series.push_at(2.0, 1000);
+        series.push_at(9.0, 1500);
         series.push_at(3.0, 2000);
-        series.push_at(9.0, 1500); // same column as 1000..2000: max wins
 
         let mut out = [0.0; 4];
-        // Window 0..=4000, ending now.
+        // Window 0..=4000, ending now: each column holds the sample at that
+        // instant, so the plot is a continuous strip.
         series.columns(4, 4000, 4000, &mut out);
-        assert_eq!(out, [1.0, 9.0, 3.0, 0.0]);
+        assert_eq!(out, [1.0, 2.0, 3.0, 3.0]);
 
         // Time moved on: old samples expire instead of stretching.
         series.columns(4, 20_000, 4000, &mut out);
         assert_eq!(out, [0.0; 4]);
+    }
+
+    #[test]
+    fn a_single_sample_holds_across_the_window() {
+        let mut series = Series::with_capacity(4);
+        series.push_at(0.5, 0);
+        let mut out = [0.0; 8];
+        series.columns(8, 0, 60_000, &mut out);
+        assert_eq!(out, [0.5; 8], "no gaps between samples");
     }
 
     #[test]

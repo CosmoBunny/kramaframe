@@ -90,12 +90,15 @@ pub fn render(
     if title_x < title_end && !title.is_empty() {
         let max = title_end - title_x;
         let clipped = clip(title, max as usize);
-        // One space between the marker and the title, and after it.
-        put(buf, rect.x + 1, rect.y, " ", border);
         // The title is revealed left to right by the eased focus progress,
         // highlighted (inverted) behind the revealed part, and drains back
         // right to left when focus leaves.
         let revealed = (clipped.chars().count() as f32 * focus.clamp(0.0, 1.0)).round() as usize;
+        // The space between the marker and the title is part of the fill, so
+        // there is no unpainted gap after the marker.
+        let highlight = Style::default().fg(theme.background).bg(theme.accent);
+        let space = if revealed > 0 { highlight } else { border };
+        put_char(buf, rect.x + 1, rect.y, ' ', space);
         for (index, ch) in clipped.chars().enumerate() {
             let style = if index < revealed {
                 Style::default().fg(theme.background).bg(theme.accent)
@@ -289,6 +292,17 @@ mod tests {
                 .contains(Modifier::BOLD)
         );
         assert_eq!(buf[(button.x + 2, button.y)].fg, THEMES[0].muted);
+    }
+
+    #[test]
+    fn focus_fill_includes_the_space_after_the_marker() {
+        let accent = THEMES[0].accent;
+        let buf = paint(Rect::new(0, 0, 30, 6), true, 1.0, None);
+        assert_eq!(buf[(1, 0)].bg, accent, "space after the marker is filled");
+        assert_eq!(buf[(1, 0)].fg, THEMES[0].background);
+        // Fully unfocused: the space stays plain.
+        let buf = paint(Rect::new(0, 0, 30, 6), false, 0.0, None);
+        assert_ne!(buf[(1, 0)].bg, accent);
     }
 
     #[test]

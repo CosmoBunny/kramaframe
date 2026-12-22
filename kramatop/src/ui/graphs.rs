@@ -73,44 +73,11 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme, kind: GraphKi
     let snapshot = app.snapshot();
     let now = app.elapsed().as_millis() as u64;
 
-    // Current values live in the title so they never collide with the axis
-    // labels in the plot area.
-    let mut title = SmallStr::<64>::new();
-    match kind {
-        GraphKind::Cpu => {
-            let _ = write!(title, "{} {:.0}%", kind.title(), last(&history.cpu) * 100.0);
-            if let Some(temp) = snapshot.cpu.temp_c {
-                let _ = write!(title, " {temp:.0}°C");
-            }
-        }
-        GraphKind::Ram => {
-            let _ = write!(
-                title,
-                "{} {:.0}% {:.0}%",
-                kind.title(),
-                last(&history.ram) * 100.0,
-                last(&history.ram_cached) * 100.0
-            );
-        }
-        GraphKind::Net => {
-            let _ = write!(
-                title,
-                "{} ↓{} ↑{}",
-                kind.title(),
-                human_rate(last(&history.net_rx)),
-                human_rate(last(&history.net_tx))
-            );
-        }
-        GraphKind::Gpu => {
-            let _ = write!(title, "{} {:.0}%", kind.title(), last(&history.gpu) * 100.0);
-        }
-    }
-
     let buf = f.buffer_mut();
     let inner = frame::render(
         buf,
         area,
-        title.as_str(),
+        kind.title(),
         app.focused_panel() == panel,
         app.focus_progress(panel),
         app.action_label(panel),
@@ -295,6 +262,12 @@ fn render_content(
                     true,
                 );
             }
+            let mut value = Label::new();
+            let _ = write!(value, "{:.0}%", last(&history.cpu) * 100.0);
+            if let Some(temp) = snapshot.cpu.temp_c {
+                let _ = write!(value, " {temp:.0}°C");
+            }
+            draw_current(buf, inner, value.as_str(), theme);
         }
         GraphKind::Ram => {
             // Upper half: used RAM. Lower half: page cache.
@@ -359,6 +332,14 @@ fn render_content(
                     true,
                 );
             }
+            let mut value = Label::new();
+            let _ = write!(
+                value,
+                "{:.0}% {:.0}%",
+                last(&history.ram) * 100.0,
+                last(&history.ram_cached) * 100.0
+            );
+            draw_current(buf, inner, value.as_str(), theme);
         }
         GraphKind::Net => {
             let net_range = history.net_range();
@@ -403,6 +384,14 @@ fn render_content(
                     true,
                 );
             }
+            let mut value = Label::new();
+            let _ = write!(
+                value,
+                "↓{} ↑{}",
+                human_rate(last(&history.net_rx)),
+                human_rate(last(&history.net_tx))
+            );
+            draw_current(buf, inner, value.as_str(), theme);
         }
         GraphKind::Gpu => {
             if snapshot.gpu.available {
@@ -441,6 +430,9 @@ fn render_content(
                     style,
                     false,
                 );
+                let mut value = Label::new();
+                let _ = write!(value, "{:.0}%", last(&history.gpu) * 100.0);
+                draw_current(buf, inner, value.as_str(), theme);
             } else {
                 draw_message(buf, inner, "GPU unavailable", theme.dim);
             }
@@ -683,6 +675,20 @@ fn clip(text: &str, width: u16) -> &str {
     }
 }
 
+/// Current values on the bottom-left row, over the graph.
+fn draw_current(buf: &mut Buffer, area: Rect, text: &str, theme: &Theme) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let text = clip(text, area.width);
+    buf.set_string(
+        area.x,
+        area.bottom() - 1,
+        text,
+        Style::default().fg(theme.accent),
+    );
+}
+
 /// Left-aligned message on the first row of `area`, clipped to its width.
 fn draw_message(buf: &mut Buffer, area: Rect, text: &str, color: Color) {
     if area.width == 0 || area.height == 0 {
@@ -824,31 +830,28 @@ mod tests {
             ..SystemSnapshot::default()
         };
         let text = render_to_string(&app(snapshot), 40, 12, GraphKind::Cpu);
-        assert!(text.contains("CPU GRAPH 50% 65°C"));
+        assert!(text.contains("CPU GRAPH"));
+        // Current values sit on the bottom-left, not in the title.
+        assert!(text.contains("50% 65°C"));
     }
 
     #[test]
-    fn graph_flows_with_time_without_new_samples() {
-        let snapshot = SystemSnapshot {
-            cpu: CpuSnapshot {
-                total: 0.5,
-                cores: vec![0.4, 0.6],
-                frequency_mhz: 0,
-                temp_c: Some(60.0),
-            },
-            ..SystemSnapshot::default()
+    fn plot_key_changes_as_time_advances() {
+        let history = History::new();
+        let area = Rect::new(0, 0, 80, 20);
+        let theme = &crate::theme::THEMES[0];
+        let key = |now| {
+            plot_key(
+                &history,
+                GraphKind::Cpu,
+                area,
+                crate::config::GraphStyle::Braille,
+                theme,
+                now,
+            )
         };
-        let config = Config {
-            // Long interval: only the time axis moves.
-            interval: std::time::Duration::from_secs(60),
-            ..Config::default()
-        };
-        let mut app = App::new(Box::new(FixedMetrics(snapshot)), config);
-        let before = render_to_string(&app, 80, 24, GraphKind::Cpu);
-        app.tick(std::time::Duration::from_secs(5));
-        assert_eq!(app.history().generation(), 1, "no new sample yet");
-        let after = render_to_string(&app, 80, 24, GraphKind::Cpu);
-        assert_ne!(before, after, "the graph should scroll with time");
+        assert_eq!(key(0), key(0));
+        assert_ne!(key(0), key(500), "a time shift invalidates the cached plot");
     }
 
     #[test]
