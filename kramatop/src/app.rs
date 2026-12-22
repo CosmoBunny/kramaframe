@@ -878,12 +878,14 @@ impl App {
             panels: self.panels.clone(),
             tiling: self.tiling.clone(),
             focused: self.focused,
+            graph_style: self.config.graph_style,
         }
     }
 
     /// Restores a saved session; invalid layouts fall back to the default.
     pub fn restore_session(&mut self, session: Session) {
         self.panels = session.panels;
+        self.config.graph_style = session.graph_style;
         self.tiling = if session.tiling.matches(&self.panels) {
             session.tiling
         } else {
@@ -2048,6 +2050,7 @@ mod tests {
         app.handle_key_event(key(KeyCode::Up, KeyModifiers::ALT));
         app.handle_key_event(key(KeyCode::Right, KeyModifiers::SHIFT));
         app.handle_key(KeyCode::Char('2')); // show GPU
+        app.handle_key(KeyCode::Char('G')); // non-default graph style
         settle(&mut app);
 
         let session = app.session();
@@ -2055,6 +2058,7 @@ mod tests {
         let decoded = crate::config::Session::decode(&text).expect("session decodes");
         assert_eq!(decoded.panels, session.panels);
         assert_eq!(decoded.focused, session.focused);
+        assert_eq!(decoded.graph_style, session.graph_style);
         assert_eq!(
             decoded.tiling.rects(Rect::new(0, 0, 120, 40)),
             session.tiling.rects(Rect::new(0, 0, 120, 40))
@@ -2068,6 +2072,7 @@ mod tests {
             assert_eq!(restored.panel_rect(panel), app.panel_rect(panel));
         }
         assert_eq!(restored.focused_panel(), app.focused_panel());
+        assert_eq!(restored.graph_style(), app.graph_style());
     }
 
     #[test]

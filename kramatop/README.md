@@ -86,7 +86,7 @@ Memory sizes and network rates use aligned `K`/`M`/`G`/`T` columns
 
 ## Session layout
 
-The layout, visible panels and focused panel are saved to
+The layout, visible panels, graph style and focused panel are saved to
 `$XDG_CONFIG_HOME/kramatop/config.toml` (or `~/.config/kramatop/config.toml`)
 and restored on the next launch. Splits store ratios, so a session adapts to a
 different terminal size. Delete the file, pass `--reset-layout`, or use

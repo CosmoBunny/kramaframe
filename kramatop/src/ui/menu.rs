@@ -133,7 +133,7 @@ fn draw(
 
         let mut row: SmallStr<40> = SmallStr::new();
         if index == GRAPH_STYLE_MENU {
-            let _ = write!(row, " ● {index}  Graph style: {graph_style}");
+            let _ = write!(row, " ● {index}  Graph style: {graph_style} (G)");
         } else {
             let _ = write!(
                 row,

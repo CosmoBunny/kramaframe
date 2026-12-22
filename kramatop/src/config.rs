@@ -27,6 +27,16 @@ impl GraphStyle {
         }
     }
 
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "braille" => Some(GraphStyle::Braille),
+            "eighths" => Some(GraphStyle::Eighths),
+            "quadrants" => Some(GraphStyle::Quadrants),
+            "legacy" => Some(GraphStyle::Legacy),
+            _ => None,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             GraphStyle::Braille => "braille",
@@ -75,6 +85,7 @@ pub struct Session {
     pub panels: PanelSet,
     pub tiling: Tiling,
     pub focused: Panel,
+    pub graph_style: GraphStyle,
 }
 
 impl Session {
@@ -90,10 +101,12 @@ impl Session {
             "# kramatop session - delete this file to start fresh\n\
              layout = \"{}\"\n\
              panels = \"{}\"\n\
-             focus = \"{}\"\n",
+             focus = \"{}\"\n\
+             graph_style = \"{}\"\n",
             self.tiling.encode(),
             panels.join(","),
-            self.focused.name()
+            self.focused.name(),
+            self.graph_style.name()
         )
     }
 
@@ -103,6 +116,7 @@ impl Session {
         let mut layout = None;
         let mut panels = None;
         let mut focus = None;
+        let mut graph_style = None;
         for line in text.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -116,6 +130,7 @@ impl Session {
                 "layout" => layout = Tiling::decode(value),
                 "panels" => panels = decode_panels(value),
                 "focus" => focus = Panel::parse(value),
+                "graph_style" => graph_style = GraphStyle::parse(value),
                 _ => {}
             }
         }
@@ -130,6 +145,7 @@ impl Session {
             panels,
             tiling,
             focused,
+            graph_style: graph_style.unwrap_or_default(),
         })
     }
 }

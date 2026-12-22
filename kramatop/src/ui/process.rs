@@ -14,8 +14,36 @@ use crate::ui::frame;
 /// Table columns, in display order.
 const HEADERS: [&str; 5] = ["PID", "NAME", "CPU%", "MEM", "STATE"];
 
-/// Five-cell lower-block bar shown in the STATE column.
-const STATE_BAR: &str = "▄▄▄▄▄";
+/// Gradient ramps for the eight state levels, from idle to running.
+const STATE_BARS: [&str; 8] = [
+    "▁▁▁▁▁",
+    "▁▁▂▂▂",
+    "▁▂▂▃▃",
+    "▁▂▃▄▄",
+    "▁▂▃▄▅",
+    "▂▃▄▅▆",
+    "▂▃▅▆▇",
+    "▂▄▅▇█",
+];
+
+/// How active a process state is, `1..=8`.
+fn state_level(state: char) -> usize {
+    match state {
+        'R' => 8, // running
+        'D' => 7, // uninterruptible
+        'Z' => 6, // zombie
+        'T' => 5, // stopped
+        'S' => 4, // sleeping
+        'I' => 2, // idle kernel thread
+        'X' => 1, // dead
+        _ => 3,
+    }
+}
+
+/// Five-cell gradient for `state`, tallest when the process is running.
+fn state_bar(state: char) -> &'static str {
+    STATE_BARS[state_level(state) - 1]
+}
 
 /// Color for a process state letter, grouped by state class.
 fn state_color(state: char, theme: &Theme) -> Color {
@@ -123,7 +151,8 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
                 name_cell(&process.name, name_width),
                 Cell::from(format!("{:.1}", process.cpu)),
                 Cell::from(human_bytes(process.memory)),
-                Cell::from(STATE_BAR).style(Style::default().fg(state_color(process.state, theme))),
+                Cell::from(state_bar(process.state))
+                    .style(Style::default().fg(state_color(process.state, theme))),
             ])
             .style(style),
         );
@@ -206,7 +235,7 @@ mod tests {
     fn state_column_renders_a_block_bar() {
         let processes = vec![process(7, "worker", 1.0, 0, 'S')];
         let text = render_to_string(&app(processes), 80, 12);
-        assert!(text.contains("▄▄▄▄▄"));
+        assert!(text.contains("▁▂▃▄▄"), "sleeping state uses a low ramp");
         // After removing the panel title and header, no bare state letter remains.
         let rest = text.replace("PROCESSES", "").replace("STATE", "");
         assert!(!rest.contains('S'));
@@ -216,8 +245,19 @@ mod tests {
     fn idle_state_is_not_rendered_as_a_bare_letter() {
         let processes = vec![process(8, "worker", 1.0, 0, 'I')];
         let text = render_to_string(&app(processes), 80, 12);
-        assert!(text.contains("▄▄▄▄▄"));
+        assert!(text.contains("▁▁▂▂▂"), "idle state uses the lowest ramp");
         assert!(!text.replace("PID", "").contains('I'));
+    }
+
+    #[test]
+    fn state_bar_rises_with_activity() {
+        assert_eq!(state_bar('R'), "▂▄▅▇█");
+        assert_eq!(state_bar('X'), "▁▁▁▁▁");
+        assert!(state_level('R') > state_level('D'));
+        assert!(state_level('D') > state_level('Z'));
+        assert!(state_level('Z') > state_level('T'));
+        assert!(state_level('T') > state_level('S'));
+        assert!(state_level('S') > state_level('I'));
     }
 
     #[test]

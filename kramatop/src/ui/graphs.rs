@@ -64,11 +64,48 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme, kind: GraphKi
     }
 
     let panel = kind.panel();
+    let history = app.history();
+    let style = app.graph_style();
+    let snapshot = app.snapshot();
+
+    // Current values live in the title so they never collide with the axis
+    // labels in the plot area.
+    let mut title = SmallStr::<64>::new();
+    match kind {
+        GraphKind::Cpu => {
+            let _ = write!(title, "{} {:.0}%", kind.title(), last(&history.cpu) * 100.0);
+            if let Some(temp) = snapshot.cpu.temp_c {
+                let _ = write!(title, " {temp:.0}°C");
+            }
+        }
+        GraphKind::Ram => {
+            let _ = write!(
+                title,
+                "{} {:.0}% {:.0}%",
+                kind.title(),
+                last(&history.ram) * 100.0,
+                last(&history.ram_cached) * 100.0
+            );
+        }
+        GraphKind::Net => {
+            let _ = write!(
+                title,
+                "{} ↓{} ↑{}",
+                kind.title(),
+                human_rate(last(&history.net_rx)),
+                human_rate(last(&history.net_tx))
+            );
+        }
+        GraphKind::Gpu => {
+            let _ = write!(title, "{} {:.0}%", kind.title(), last(&history.gpu) * 100.0);
+        }
+    }
+
     let buf = f.buffer_mut();
     let inner = frame::render(
         buf,
         area,
-        kind.title(),
+        title.as_str(),
         app.focused_panel() == panel,
         app.focus_progress(panel),
         app.action_label(panel),
@@ -77,10 +114,6 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme, kind: GraphKi
     if inner.width == 0 || inner.height == 0 {
         return;
     }
-
-    let history = app.history();
-    let style = app.graph_style();
-    let snapshot = app.snapshot();
 
     // Graphs only change when a sample is pushed (or the panel, style or
     // theme changes). Animation frames reuse the last rendered plot.
@@ -200,7 +233,9 @@ fn render_content(
             );
 
             let (top, bottom) = if show_temp {
-                halves(plot)
+                let (top, bottom) = mirrored(plot);
+                draw_divider(buf, plot, top.bottom(), theme);
+                (top, bottom)
             } else {
                 (plot, Rect::default())
             };
@@ -233,13 +268,6 @@ fn render_content(
                     true,
                 );
             }
-
-            let mut label = SmallStr::<32>::new();
-            let _ = write!(label, "total {:.0}%", last(&history.cpu) * 100.0);
-            if let Some(temp) = snapshot.cpu.temp_c {
-                let _ = write!(label, "  {temp:.0}°C");
-            }
-            draw_label(buf, plot, label.as_str(), theme.accent);
         }
         GraphKind::Ram => {
             // Upper half: used RAM. Lower half: page cache.
@@ -268,7 +296,9 @@ fn render_content(
             );
 
             let (top, bottom) = if show_cached {
-                halves(plot)
+                let (top, bottom) = mirrored(plot);
+                draw_divider(buf, plot, top.bottom(), theme);
+                (top, bottom)
             } else {
                 (plot, Rect::default())
             };
@@ -302,15 +332,6 @@ fn render_content(
                     true,
                 );
             }
-
-            let mut label = SmallStr::<32>::new();
-            let _ = write!(
-                label,
-                "RAM {:.0}%  cached {:.0}%",
-                last(&history.ram) * 100.0,
-                last(&history.ram_cached) * 100.0
-            );
-            draw_label(buf, plot, label.as_str(), theme.accent);
         }
         GraphKind::Net => {
             let net_range = history.net_range();
@@ -333,7 +354,8 @@ fn render_content(
             );
 
             // Upper half: received. Lower half: transmitted.
-            let (top, bottom) = halves(plot);
+            let (top, bottom) = mirrored(plot);
+            draw_divider(buf, plot, top.bottom(), theme);
             let scale = net_scale(history);
             graph::render_styled(
                 buf,
@@ -353,15 +375,6 @@ fn render_content(
                     true,
                 );
             }
-
-            let mut label = SmallStr::<48>::new();
-            let _ = write!(
-                label,
-                "↓ {} ↑ {}",
-                human_rate(last(&history.net_rx)),
-                human_rate(last(&history.net_tx))
-            );
-            draw_label(buf, plot, label.as_str(), theme.accent);
         }
         GraphKind::Gpu => {
             if snapshot.gpu.available {
@@ -399,10 +412,6 @@ fn render_content(
                     style,
                     false,
                 );
-
-                let mut label = SmallStr::<16>::new();
-                let _ = write!(label, "{:.0}%", last(&history.gpu) * 100.0);
-                draw_label(buf, plot, label.as_str(), theme.accent);
             } else {
                 draw_message(buf, inner, "GPU unavailable", theme.dim);
             }
@@ -560,6 +569,39 @@ fn gib_label(gib: f32) -> Label {
     bytes_label(bytes)
 }
 
+/// Like [`halves`], but leaves one row between the two graphs for a divider
+/// when the area is tall enough. Shorter areas keep the old split.
+fn mirrored(area: Rect) -> (Rect, Rect) {
+    if area.height < 7 {
+        return halves(area);
+    }
+    let top_height = (area.height - 1) / 2;
+    (
+        Rect {
+            height: top_height,
+            ..area
+        },
+        Rect {
+            y: area.y + top_height + 1,
+            height: area.height - top_height - 1,
+            ..area
+        },
+    )
+}
+
+/// Dim rule marking the division between the two mirrored graphs.
+fn draw_divider(buf: &mut Buffer, area: Rect, row: u16, theme: &Theme) {
+    if area.width == 0 || row >= area.bottom() {
+        return;
+    }
+    let style = Style::default().fg(theme.dim);
+    for x in area.x..area.right() {
+        let cell = &mut buf[(x, row)];
+        cell.set_symbol("─");
+        cell.set_style(style);
+    }
+}
+
 /// A graph line whose fill fades from a dim baseline up to `color`.
 fn line<'a>(series: &'a Series, color: Color, theme: &Theme) -> Line<'a> {
     Line {
@@ -623,17 +665,6 @@ fn clip(text: &str, width: u16) -> &str {
         Some((index, _)) => &text[..index],
         None => text,
     }
-}
-
-/// Right-aligned label on the first row of `area`, clipped to its width.
-fn draw_label(buf: &mut Buffer, area: Rect, text: &str, color: Color) {
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-    let text = clip(text, area.width);
-    let width = text.chars().count() as u16;
-    let x = area.right().saturating_sub(width);
-    buf.set_string(x, area.y, text, Style::default().fg(color));
 }
 
 /// Left-aligned message on the first row of `area`, clipped to its width.
@@ -777,9 +808,7 @@ mod tests {
             ..SystemSnapshot::default()
         };
         let text = render_to_string(&app(snapshot), 40, 12, GraphKind::Cpu);
-        assert!(text.contains("CPU GRAPH"));
-        assert!(text.contains("total 50%"));
-        assert!(text.contains("65°C"));
+        assert!(text.contains("CPU GRAPH 50% 65°C"));
     }
 
     #[test]

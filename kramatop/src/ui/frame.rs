@@ -104,11 +104,6 @@ pub fn render(
             };
             put_char(buf, title_x + index as u16, rect.y, ch, style);
         }
-        let used = clipped.chars().count() as u16;
-        let after = title_x + used;
-        if after < title_end {
-            put(buf, after, rect.y, " ", border);
-        }
     }
 
     if let Some(close) = close {
@@ -157,16 +152,7 @@ pub fn render(
                 Style::default().fg(border_color)
             } else if index == 1 {
                 Style::default()
-                    .fg(if highlighted {
-                        theme.background
-                    } else {
-                        theme.accent
-                    })
-                    .bg(if highlighted {
-                        theme.accent
-                    } else {
-                        theme.background
-                    })
+                    .fg(theme.accent)
                     .add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(theme.muted)
@@ -263,7 +249,7 @@ mod tests {
     fn draws_title_close_and_action() {
         let buf = paint(Rect::new(0, 0, 30, 6), true, 1.0, Some("graph"));
         let top = row(&buf, 0);
-        assert!(top.starts_with("█ Title "), "{top}");
+        assert!(top.starts_with("█ Title─"), "{top}");
         assert!(top.ends_with("[X]─┐"), "{top}");
         let bottom = row(&buf, 5);
         assert!(bottom.starts_with('└'), "{bottom}");
