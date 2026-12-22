@@ -11,7 +11,7 @@ use crate::theme::{Theme, blend};
 const TARGET_WIDTH: u16 = 48;
 
 /// Key hints, padded so the description column lines up.
-const KEYS: [(&str, &str); 18] = [
+const KEYS: [(&str, &str); 19] = [
     ("m               ", "menu"),
     ("0               ", "process table"),
     ("1 / 5           ", "networking / graph"),
@@ -20,7 +20,8 @@ const KEYS: [(&str, &str); 18] = [
     ("4 / 8           ", "ram / graph"),
     ("9               ", "graph style (menu)"),
     ("- / +           ", "refresh interval"),
-    ("g               ", "graph style"),
+    ("g               ", "focused action"),
+    ("G               ", "graph style"),
     ("t               ", "theme"),
     ("q               ", "quit"),
     ("alt+arrows      ", "focus panel"),

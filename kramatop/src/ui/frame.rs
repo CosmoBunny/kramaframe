@@ -9,7 +9,7 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 
 use crate::theme::Theme;
 
@@ -48,7 +48,6 @@ pub fn render(
     let highlighted = focused || focus > 0.01;
     let border_color = if highlighted { theme.accent } else { theme.dim };
     let border = Style::default().fg(border_color);
-    let title_style = Style::default().fg(theme.accent);
 
     let right = rect.right();
     let bottom = rect.bottom();
@@ -93,7 +92,18 @@ pub fn render(
         let clipped = clip(title, max as usize);
         // One space between the marker and the title, and after it.
         put(buf, rect.x + 1, rect.y, " ", border);
-        put(buf, title_x, rect.y, clipped, title_style);
+        // The title is revealed left to right by the eased focus progress,
+        // highlighted (inverted) behind the revealed part, and drains back
+        // right to left when focus leaves.
+        let revealed = (clipped.chars().count() as f32 * focus.clamp(0.0, 1.0)).round() as usize;
+        for (index, ch) in clipped.chars().enumerate() {
+            let style = if index < revealed {
+                Style::default().fg(theme.background).bg(theme.accent)
+            } else {
+                Style::default().fg(theme.muted)
+            };
+            put_char(buf, title_x + index as u16, rect.y, ch, style);
+        }
         let used = clipped.chars().count() as u16;
         let after = title_x + used;
         if after < title_end {
@@ -140,19 +150,28 @@ pub fn render(
     put(buf, right - 1, bottom.saturating_sub(1), "┘", border);
     if let (Some(button), Some(label)) = (action_rect, action) {
         let text = format!("[{label}]");
+        let last = text.chars().count().saturating_sub(1);
         for (index, ch) in text.chars().enumerate() {
-            let color = if highlighted {
-                theme.accent
+            // The first letter is the keyboard shortcut, so it stands out.
+            let style = if index == 0 || index == last {
+                Style::default().fg(border_color)
+            } else if index == 1 {
+                Style::default()
+                    .fg(if highlighted {
+                        theme.background
+                    } else {
+                        theme.accent
+                    })
+                    .bg(if highlighted {
+                        theme.accent
+                    } else {
+                        theme.background
+                    })
+                    .add_modifier(Modifier::BOLD)
             } else {
-                theme.muted
+                Style::default().fg(theme.muted)
             };
-            put(
-                buf,
-                button.x + index as u16,
-                button.y,
-                &ch.to_string(),
-                Style::default().fg(color),
-            );
+            put_char(buf, button.x + index as u16, button.y, ch, style);
         }
     }
 
@@ -192,6 +211,15 @@ pub fn action_rect(rect: Rect, label: &str) -> Option<Rect> {
         width,
         height: 1,
     })
+}
+
+/// Writes one character without building a temporary string.
+fn put_char(buf: &mut Buffer, x: u16, y: u16, ch: char, style: Style) {
+    if x < buf.area.right() && y < buf.area.bottom() {
+        let cell = &mut buf[(x, y)];
+        cell.set_char(ch);
+        cell.set_style(style);
+    }
 }
 
 /// Writes one single-width glyph, clipped to the buffer.
@@ -241,6 +269,40 @@ mod tests {
         assert!(bottom.starts_with('└'), "{bottom}");
         assert!(bottom.ends_with("[graph]┘"), "{bottom}");
         assert!(row(&buf, 1).starts_with('│'));
+    }
+
+    #[test]
+    fn focus_reveals_the_title_left_to_right() {
+        let accent = THEMES[0].accent;
+        // "Title" starts at x = 2. Half of five characters rounds to three.
+        let half = paint(Rect::new(0, 0, 30, 6), true, 0.5, None);
+        for x in 2..=4 {
+            assert_eq!(half[(x, 0)].bg, accent, "x = {x} should be revealed");
+        }
+        assert_ne!(half[(5, 0)].bg, accent, "the tail is still hidden");
+
+        let full = paint(Rect::new(0, 0, 30, 6), true, 1.0, None);
+        assert_eq!(full[(5, 0)].bg, accent);
+        assert_eq!(full[(2, 0)].fg, THEMES[0].background);
+
+        let none = paint(Rect::new(0, 0, 30, 6), false, 0.0, None);
+        assert_ne!(none[(2, 0)].bg, accent);
+    }
+
+    #[test]
+    fn action_button_highlights_its_shortcut_letter() {
+        let rect = Rect::new(0, 0, 30, 6);
+        let buf = paint(rect, false, 0.0, Some("graph"));
+        let button = action_rect(rect, "graph").unwrap();
+        // "[graph]": the bracket is border-colored, `g` is the accent hint,
+        // and the rest is muted.
+        assert_eq!(buf[(button.x + 1, button.y)].fg, THEMES[0].accent);
+        assert!(
+            buf[(button.x + 1, button.y)]
+                .modifier
+                .contains(Modifier::BOLD)
+        );
+        assert_eq!(buf[(button.x + 2, button.y)].fg, THEMES[0].muted);
     }
 
     #[test]

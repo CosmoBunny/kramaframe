@@ -46,7 +46,8 @@ cargo build --release -p kramatop
 | `-` / `+` | Slower / faster refresh interval. |
 | `h`, `?` | Toggle help. |
 | `t` | Cycle theme. |
-| `g` | Cycle graph style (braille, eighths, quadrants, legacy). |
+| `g` | Run the focused panel's action (the shortcut letter shown on its button). |
+| `G` | Cycle graph style (braille, eighths, quadrants, legacy). |
 | `Alt`+arrows | Move focus to the nearest panel in that direction. |
 | `Alt+O` | Rotate the focused panel's split when both sides are nearly equal in area. |
 | `Shift`+arrows | Move the named border one cell; if it is pinned, the opposite shared border moves instead. |
@@ -65,8 +66,9 @@ below (4 modules form a 2x2 grid, narrow terminals stack vertically), but
 `Shift`+arrows, mouse border drags and swaps reshape it freely. A newly
 shown panel splits the focused container, stacking it when that container is
 taller than it is wide and placing it side by side otherwise. The focused
-panel's title marker animates through `▁▂▃▄▅▆▇█` and drains back down when
-focus moves elsewhere; its border uses the accent color.
+panel's title is revealed left to right (highlighted behind the revealed
+text) as it gains focus and drains back when focus moves elsewhere; its
+border uses the accent color.
 Each panel box carries its title, an `[X]` close button top-right and a
 contextual `[action]` button bottom-right.
 

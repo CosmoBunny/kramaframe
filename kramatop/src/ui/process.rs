@@ -2,7 +2,7 @@
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Cell, Paragraph, Row, Table};
 
 use super::memory::human_bytes;
@@ -13,6 +13,22 @@ use crate::ui::frame;
 
 /// Table columns, in display order.
 const HEADERS: [&str; 5] = ["PID", "NAME", "CPU%", "MEM", "STATE"];
+
+/// Five-cell lower-block bar shown in the STATE column.
+const STATE_BAR: &str = "▄▄▄▄▄";
+
+/// Color for a process state letter, grouped by state class.
+fn state_color(state: char, theme: &Theme) -> Color {
+    match state {
+        'R' => theme.accent,
+        'S' => theme.muted,
+        'I' => theme.dim,
+        'D' => Color::Yellow,
+        'Z' => Color::Red,
+        'T' => Color::Magenta,
+        _ => theme.muted,
+    }
+}
 
 /// Column widths shared by the table and the name-truncation math.
 fn widths() -> [Constraint; 5] {
@@ -107,7 +123,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
                 name_cell(&process.name, name_width),
                 Cell::from(format!("{:.1}", process.cpu)),
                 Cell::from(human_bytes(process.memory)),
-                Cell::from(process.state.to_string()),
+                Cell::from(STATE_BAR).style(Style::default().fg(state_color(process.state, theme))),
             ])
             .style(style),
         );
@@ -184,6 +200,36 @@ mod tests {
         assert!(text.contains("kworker"));
         assert!(text.contains("12.5"));
         assert!(text.contains("2.0     M"));
+    }
+
+    #[test]
+    fn state_column_renders_a_block_bar() {
+        let processes = vec![process(7, "worker", 1.0, 0, 'S')];
+        let text = render_to_string(&app(processes), 80, 12);
+        assert!(text.contains("▄▄▄▄▄"));
+        // After removing the panel title and header, no bare state letter remains.
+        let rest = text.replace("PROCESSES", "").replace("STATE", "");
+        assert!(!rest.contains('S'));
+    }
+
+    #[test]
+    fn idle_state_is_not_rendered_as_a_bare_letter() {
+        let processes = vec![process(8, "worker", 1.0, 0, 'I')];
+        let text = render_to_string(&app(processes), 80, 12);
+        assert!(text.contains("▄▄▄▄▄"));
+        assert!(!text.replace("PID", "").contains('I'));
+    }
+
+    #[test]
+    fn state_color_maps_every_class() {
+        let theme = &crate::theme::THEMES[0];
+        assert_eq!(state_color('R', theme), theme.accent);
+        assert_eq!(state_color('S', theme), theme.muted);
+        assert_eq!(state_color('I', theme), theme.dim);
+        assert_eq!(state_color('D', theme), Color::Yellow);
+        assert_eq!(state_color('Z', theme), Color::Red);
+        assert_eq!(state_color('T', theme), Color::Magenta);
+        assert_eq!(state_color('?', theme), theme.muted);
     }
 
     #[test]

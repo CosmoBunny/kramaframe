@@ -62,6 +62,12 @@ impl Animator {
         let animating = self.krama.is_animating(class, id);
         let progress = self.krama.get_progress_f32(class, id);
         let at_end = progress >= 1.0;
+        let at_start = progress <= 0.0;
+        // Already where the caller wants to be: do not replay (a replay would
+        // flash the overlay or focus bar after a long idle period).
+        if !animating && ((open && !reversed && at_end) || (!open && at_start)) {
+            return;
+        }
         // A timeline restarted this frame sits on the `MIN` start signal: its
         // value is 0 but it is animating, and reversing `MIN` would overflow.
         let at_start_signal = progress == 0.0 && animating && !reversed;
@@ -233,6 +239,23 @@ mod tests {
         run(&mut anim, 20);
         assert!(anim.help() < 1e-3, "help = {}", anim.help());
         assert!(!anim.is_running());
+    }
+
+    #[test]
+    fn redundant_toggles_do_not_replay() {
+        let mut anim = Animator::new();
+        anim.toggle_help(true);
+        run(&mut anim, 20);
+        assert!(!anim.is_running());
+        anim.toggle_help(true);
+        assert!(!anim.is_running(), "already open: nothing to restart");
+        assert!((anim.help() - 1.0).abs() < 1e-3);
+
+        anim.toggle_help(false);
+        run(&mut anim, 20);
+        anim.toggle_help(false);
+        assert!(!anim.is_running(), "already closed: nothing to restart");
+        assert!(anim.help() < 1e-3);
     }
 
     #[test]

@@ -22,6 +22,10 @@ use crate::ui::{bar, cpu, frame, memory};
 /// rotate: below this the split is too lopsided to transpose.
 const ORIENTATION_MIN_SHARE: f32 = 0.6;
 
+/// Longest animation step for one frame. A long idle wait (poll sleeping until
+/// the next sample) must not fast-forward a freshly started transition.
+const MAX_ANIMATION_STEP: Duration = Duration::from_millis(50);
+
 /// Longest the bars take to reach a new sample. Like kramaviz's springs they
 /// settle quickly, then the animation rests until the next sample instead of
 /// being stretched over the whole refresh interval.
@@ -182,8 +186,9 @@ impl App {
     /// Advances animations and samples metrics when the interval elapsed.
     pub fn tick(&mut self, dt: Duration) {
         let start = self.start_timer();
+        let animation_dt = dt.min(MAX_ANIMATION_STEP);
         if self.config.animations {
-            self.animator.tick(dt);
+            self.animator.tick(animation_dt);
         } else if self.animator.is_running() {
             // Without animations, jump straight to the end of any running
             // transition instead of playing it frame by frame.
@@ -375,6 +380,18 @@ impl App {
     }
 
     pub fn handle_key(&mut self, code: KeyCode) {
+        // The action button hints its first letter: `[d]etail`, `[g]raph`,
+        // `[m]enu`. Lowercase only, so `G` stays free for graph style.
+        if let KeyCode::Char(ch) = code
+            && !self.menu_open
+            && !self.show_help
+            && let Some(label) = self.action_label(self.focused)
+            && label.chars().next() == Some(ch)
+        {
+            let panel = self.focused;
+            self.trigger_action(panel);
+            return;
+        }
         match code {
             KeyCode::Char('q') | KeyCode::Char('Q') => self.quit = true,
 
@@ -411,7 +428,7 @@ impl App {
                 self.theme_index = Theme::next_index(self.theme_index);
             }
 
-            KeyCode::Char('g') | KeyCode::Char('G') => {
+            KeyCode::Char('G') => {
                 self.config.graph_style = self.config.graph_style.next();
             }
 
@@ -1422,10 +1439,10 @@ mod tests {
     fn graph_style_key_cycles_styles() {
         let (mut app, _) = make_app();
         assert_eq!(app.graph_style().name(), "braille");
-        app.handle_key(KeyCode::Char('g'));
+        app.handle_key(KeyCode::Char('G'));
         assert_eq!(app.graph_style().name(), "eighths");
         for _ in 0..3 {
-            app.handle_key(KeyCode::Char('g'));
+            app.handle_key(KeyCode::Char('G'));
         }
         assert_eq!(app.graph_style().name(), "braille");
     }
@@ -1543,6 +1560,37 @@ mod tests {
         assert_eq!(app.focused_panel(), Panel::Cpu);
         app.handle_key_event(key(KeyCode::Right, KeyModifiers::ALT));
         assert_eq!(app.focused_panel(), Panel::Ram);
+    }
+
+    #[test]
+    fn long_idle_frames_do_not_fast_forward_animations() {
+        let (mut app, _) = make_app();
+        settle(&mut app);
+        app.handle_key_event(key(KeyCode::Up, KeyModifiers::ALT));
+        // The loop can sleep for a whole interval before the key arrives, so
+        // the next tick carries a huge dt. It must advance one short step.
+        app.tick(Duration::from_secs(2));
+        let progress = app.focus_progress(Panel::Cpu);
+        assert!(progress > 0.0 && progress < 1.0, "progress = {progress}");
+    }
+
+    #[test]
+    fn first_letter_runs_the_focused_action() {
+        let (mut app, _) = make_app();
+        app.handle_key_event(key(KeyCode::Up, KeyModifiers::ALT));
+        assert_eq!(app.focused_panel(), Panel::Cpu);
+        assert_eq!(app.panel_mode(Panel::Cpu), Some(Mode::Detail));
+
+        // The button names the action: [g]raph while detailed, [d]etail back.
+        app.handle_key(KeyCode::Char('g'));
+        assert_eq!(app.panel_mode(Panel::Cpu), Some(Mode::Graph));
+        app.handle_key(KeyCode::Char('d'));
+        assert_eq!(app.panel_mode(Panel::Cpu), Some(Mode::Detail));
+
+        // Uppercase G still cycles the graph style.
+        let style = app.graph_style();
+        app.handle_key(KeyCode::Char('G'));
+        assert_ne!(app.graph_style(), style);
     }
 
     #[test]
@@ -1798,11 +1846,16 @@ mod tests {
         // gliding from the old values.
         app.tick(Duration::from_millis(500));
         assert!(app.displayed().cpu_total <= 0.5001);
-        // Easing settles after at most 250 ms, then rests.
-        app.tick(Duration::from_millis(125));
+        // Easing settles after at most 250 ms, then rests. Ticks are capped
+        // to one animation step, so advance in frame-sized slices.
+        for _ in 0..2 {
+            app.tick(Duration::from_millis(50));
+        }
         let mid = app.displayed().cpu_total;
         assert!(mid > 0.5 && mid < 0.9, "mid = {mid}");
-        app.tick(Duration::from_millis(125));
+        for _ in 0..3 {
+            app.tick(Duration::from_millis(50));
+        }
         assert!((app.displayed().cpu_total - 0.9).abs() < 1e-4);
     }
 
