@@ -74,6 +74,7 @@ pub fn parse_mounts(content: &str) -> Vec<(String, String, String)> {
 
 /// Runs `statvfs` on one mount point, returning total, used and available
 /// bytes. Overlay and virtual filesystems return `None` when unreadable.
+#[cfg(unix)]
 pub fn usage(path: &str) -> Option<(u64, u64, u64)> {
     let c_path = std::ffi::CString::new(path).ok()?;
     let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
@@ -91,6 +92,13 @@ pub fn usage(path: &str) -> Option<(u64, u64, u64)> {
     let avail = (stat.f_bavail as u64).saturating_mul(block);
     let used = total.saturating_sub(free);
     Some((total, used, avail))
+}
+
+/// Filesystem usage is Linux/Unix-only for now; other platforms report no
+/// mounts rather than failing to build.
+#[cfg(not(unix))]
+pub fn usage(_path: &str) -> Option<(u64, u64, u64)> {
+    None
 }
 
 /// Whole-disk that owns `device`, using sysfs so `sda3` and `nvme0n1p1`

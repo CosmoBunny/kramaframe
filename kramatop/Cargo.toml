@@ -1,6 +1,6 @@
 [package]
 name = "kramatop"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 publish = false
 description = "A lightweight terminal system monitor with animated panels."
@@ -8,5 +8,7 @@ description = "A lightweight terminal system monitor with animated panels."
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 kramaframe = { path = ".." }
-libc = "0.2"
 ratatui = { version = "0.29.0", default-features = false, features = ["crossterm"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
