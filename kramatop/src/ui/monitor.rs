@@ -1,10 +1,8 @@
-//! Selected-process monitor: its own panel with a selection strip and table.
+//! Selected-process monitor: two share rings above one continuous graph box.
 //!
-//! With several processes selected, a solid color strip over a legend shows
-//! each process's CPU share, painted as that process's background color.
-//! Beside it a compact table lists each process with its id, CPU, memory and
-//! thread count. A single selection has no strip: the table and the mirrored
-//! CPU/RAM graph fill the panel instead.
+//! The CPU and RAM rings paint the selection's share as solid background
+//! regions. Below them, one row per selected process carries its own CPU/RAM
+//! graph and an attached sidebar with name, sparklines, threads, usage and PID.
 
 use core::fmt::Write as _;
 
@@ -15,6 +13,7 @@ use ratatui::style::{Color, Style};
 
 use crate::app::App;
 use crate::fmt::SmallStr;
+use crate::history::{ProcessTrack, Series};
 use crate::layout::Panel;
 use crate::metrics::ProcessInfo;
 use crate::theme::Theme;
@@ -23,15 +22,39 @@ use crate::ui::graph;
 use crate::ui::graphs::{cell_columns, halves, line_from};
 use crate::ui::memory::human_bytes_compact;
 
-/// Width of the pie container.
-const PIE_WIDTH: u16 = 18;
+/// Width of one share ring.
+const RING_WIDTH: u16 = 18;
 
-/// Narrowest table worth placing beside the pie.
-const MIN_TABLE: u16 = 22;
+/// Tallest the ring row gets.
+const RING_HEIGHT: u16 = 8;
 
-/// A pie needs at least two regions; one selection is just a table and graph.
-fn pie_visible(count: usize) -> bool {
-    count >= 2
+/// Narrowest graph row that still fits a sidebar and a plot.
+const MIN_ROW_HEIGHT: u16 = 3;
+
+/// Gradient levels used by the sidebar sparklines.
+const LEVELS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+
+/// Which share a ring paints.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RingMetric {
+    Cpu,
+    Ram,
+}
+
+impl RingMetric {
+    fn caption(self) -> &'static str {
+        match self {
+            RingMetric::Cpu => "CPU",
+            RingMetric::Ram => "RAM",
+        }
+    }
+
+    fn weight(self, process: &ProcessInfo) -> f32 {
+        match self {
+            RingMetric::Cpu => process.cpu.max(0.0),
+            RingMetric::Ram => process.memory as f32,
+        }
+    }
 }
 
 /// A process keeps its color when the selection order changes: the hue comes
@@ -116,19 +139,10 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         return;
     }
     let processes = app.monitor_processes();
-    let mut title = SmallStr::<64>::new();
-    match app.monitored_process() {
-        Some(process) => {
-            let _ = write!(title, "MON {} {}", process.pid, process.name);
-        }
-        None => {
-            let _ = write!(title, "MONITOR");
-        }
-    }
     let inner = frame::render(
         f.buffer_mut(),
         area,
-        title.as_str(),
+        "MONITOR",
         app.focused_panel() == Panel::Monitor,
         app.focus_progress(Panel::Monitor),
         &[],
@@ -141,263 +155,324 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         draw_message(f.buffer_mut(), inner, "no process selected", theme);
         return;
     }
-
     let colors = selection_colors(&processes, theme);
-    let multi = pie_visible(processes.len());
-    let beside = inner.width >= PIE_WIDTH + 1 + MIN_TABLE;
-    let table_height = (processes.len() as u16 + 1).min(inner.height);
     let buf = f.buffer_mut();
 
-    if multi && beside {
-        let chart = Rect {
-            height: inner.height.min(8),
-            ..inner
-        };
-        draw_pie(
-            buf,
-            Rect::new(chart.x, chart.y, PIE_WIDTH, chart.height),
-            &processes,
-            &colors,
-            theme,
-        );
-        draw_table(
-            buf,
-            Rect {
-                x: chart.x + PIE_WIDTH + 1,
-                width: chart.width - PIE_WIDTH - 1,
-                ..chart
-            },
-            &processes,
-            &colors,
-            theme,
-        );
-        let graph_area = Rect {
-            y: chart.y + chart.height,
-            height: inner.height - chart.height,
-            ..inner
-        };
-        if graph_area.height >= 4 {
-            draw_history(buf, graph_area, app, theme);
-        }
-    } else if multi {
-        let pie = Rect {
-            height: inner.height.min(8),
-            ..inner
-        };
-        draw_pie(buf, pie, &processes, &colors, theme);
-        if inner.height > pie.height {
-            draw_table(
-                buf,
-                Rect {
-                    y: inner.y + pie.height,
-                    height: inner.height - pie.height,
-                    ..inner
-                },
-                &processes,
-                &colors,
-                theme,
-            );
-        }
+    // Two rings share one row; a single selection has no rings. Rings win
+    // over graph rows when the panel is short, since they are the chart.
+    let multi = processes.len() >= 2;
+    // Cards win when short: only spend rows on the rings when at least two
+    // full card rows still fit below them.
+    let ring_height = if multi && inner.height >= RING_HEIGHT + 7 {
+        RING_HEIGHT
     } else {
-        draw_table(
+        0
+    };
+    if ring_height >= 4 {
+        let gap = 1u16;
+        let left = (inner.width.saturating_sub(gap)) / 2;
+        let right = inner.width - gap - left;
+        draw_ring(
             buf,
-            Rect {
-                height: table_height,
-                ..inner
-            },
+            Rect::new(inner.x, inner.y, left, ring_height),
             &processes,
             &colors,
-            theme,
+            RingMetric::Cpu,
         );
-        let graph_area = Rect {
-            y: inner.y + table_height,
-            height: inner.height - table_height,
-            ..inner
-        };
-        if graph_area.height >= 4 {
-            draw_history(buf, graph_area, app, theme);
-        }
+        draw_ring(
+            buf,
+            Rect::new(inner.x + left + gap, inner.y, right, ring_height),
+            &processes,
+            &colors,
+            RingMetric::Ram,
+        );
+    }
+
+    let graph_y = if ring_height >= 4 {
+        let gap = u16::from(inner.height.saturating_sub(ring_height) >= 4);
+        inner.y + ring_height + gap
+    } else {
+        inner.y
+    };
+    let graph_area = Rect {
+        y: graph_y,
+        height: inner.bottom().saturating_sub(graph_y),
+        ..inner
+    };
+    if graph_area.height >= 3 {
+        draw_graph_rows(buf, graph_area, app, &processes, &colors, theme);
     }
 }
 
-/// Draws the selection strip over its legend in the floppy-like frame. The
-/// strip is a solid background color per process; the legend names carry the
-/// same color as text.
-fn draw_pie(
+/// Draws one share ring: the ring itself is the region, split clockwise by
+/// the metric's share. The hole holds the caption and the selection legend.
+fn draw_ring(
     buf: &mut Buffer,
     area: Rect,
     processes: &[&ProcessInfo],
     colors: &[Color],
-    theme: &Theme,
+    metric: RingMetric,
 ) {
-    let width = area.width.min(PIE_WIDTH);
-    let height = area.height.min(8);
-    if width < 4 || height < 3 {
+    let width = area.width.min(RING_WIDTH);
+    let height = area.height.min(RING_HEIGHT);
+    if width < 6 || height < 4 {
         return;
     }
-    let body = Style::default().fg(theme.text);
-    let count = processes.len().min(4).min(width as usize);
-
-    // Pure relative fill: CPU share across the strip, no reserved cells.
+    let count = processes.len().min(4);
     let weights: Vec<f32> = processes
         .iter()
         .take(count)
-        .map(|process| process.cpu.max(0.0))
+        .map(|process| metric.weight(process))
         .collect();
-    let cells = allocate(width as usize, &weights);
-    let mut x = area.x;
+
+    let (thick_x, thick_y) = if width >= 10 && height >= 6 {
+        (2u16, 1u16)
+    } else {
+        (1u16, 1u16)
+    };
+    let mut ring: Vec<(u16, u16)> = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            let hole = x >= thick_x
+                && x < width.saturating_sub(thick_x)
+                && y >= thick_y
+                && y < height.saturating_sub(thick_y);
+            if !hole {
+                ring.push((x, y));
+            }
+        }
+    }
+    let cx = (f32::from(width) - 1.0) / 2.0;
+    let cy = (f32::from(height) - 1.0) / 2.0;
+    ring.sort_by(|a, b| {
+        let (aa, ar) = ring_key(*a, cx, cy);
+        let (ba, br) = ring_key(*b, cx, cy);
+        aa.total_cmp(&ba).then(ar.total_cmp(&br))
+    });
+
+    let cells = allocate(ring.len(), &weights);
+    let mut slot = 0;
     for (index, cells) in cells.iter().enumerate() {
         for _ in 0..*cells {
-            if x >= area.x + width {
-                break;
-            }
-            let cell = &mut buf[(x, area.y)];
-            // The region is a solid color block: color the background, not
-            // the glyph, and leave the cell empty.
-            cell.set_symbol(" ");
-            cell.set_style(Style::default().bg(colors[index]));
-            x += 1;
-        }
-    }
-
-    for y in 1..height {
-        for x in 0..width {
-            let border = y == height - 1 || x < 2 || x >= width.saturating_sub(2);
-            let cell = &mut buf[(area.x + x, area.y + y)];
-            if border {
-                cell.set_symbol("█");
-                cell.set_style(body);
-            } else {
+            if let Some((x, y)) = ring.get(slot) {
+                let cell = &mut buf[(area.x + x, area.y + y)];
                 cell.set_symbol(" ");
-                cell.set_style(Style::default());
+                cell.set_style(Style::default().bg(colors[index]));
             }
+            slot += 1;
         }
     }
 
+    let hole = Rect {
+        x: area.x + thick_x,
+        y: area.y + thick_y,
+        width: width.saturating_sub(thick_x * 2),
+        height: height.saturating_sub(thick_y * 2),
+    };
+    if hole.width < 4 || hole.height == 0 {
+        return;
+    }
+    buf.set_stringn(
+        hole.x,
+        hole.y,
+        metric.caption(),
+        hole.width as usize,
+        Style::default().fg(colors.first().copied().unwrap_or(Color::Reset)),
+    );
     for (index, process) in processes.iter().take(4).enumerate() {
-        let y = area.y + 2 + index as u16;
-        if y >= area.y + height.saturating_sub(1) {
+        let y = hole.y + 1 + index as u16;
+        if y >= hole.bottom() {
             break;
-        }
-        let x = area.x + 4;
-        let room = width.saturating_sub(6) as usize;
-        if room == 0 {
-            continue;
         }
         let mut label = SmallStr::<24>::new();
         let _ = write!(label, "{index}");
-        buf.set_stringn(x, y, label.as_str(), 1, Style::default().fg(colors[index]));
-        let name: String = process.name.chars().take(room.saturating_sub(2)).collect();
         buf.set_stringn(
-            x + 2,
+            hole.x,
+            y,
+            label.as_str(),
+            1,
+            Style::default().fg(colors[index]),
+        );
+        let room = hole.width.saturating_sub(2) as usize;
+        let name: String = process.name.chars().take(room).collect();
+        buf.set_stringn(
+            hole.x + 2,
             y,
             &name,
-            room.saturating_sub(2),
+            room,
             Style::default().fg(colors[index]),
         );
     }
 }
 
-/// Compact process table: rank, name, id, CPU, memory and threads.
-fn draw_table(
+/// Clockwise angle (0 at the top) and radius of a ring cell, with the cell
+/// aspect folded in so corner cells order like a circle.
+fn ring_key(cell: (u16, u16), cx: f32, cy: f32) -> (f32, f32) {
+    let dx = f32::from(cell.0) - cx;
+    let dy = (f32::from(cell.1) - cy) * 2.0;
+    (
+        dx.atan2(-dy).rem_euclid(std::f32::consts::TAU),
+        dx.hypot(dy),
+    )
+}
+
+/// Continuous box of consecutive graph rows, one per process, with shared
+/// dividers instead of a separate top/bottom border around each row.
+fn draw_graph_rows(
     buf: &mut Buffer,
     area: Rect,
+    app: &App,
     processes: &[&ProcessInfo],
     colors: &[Color],
     theme: &Theme,
 ) {
-    if area.width == 0 || area.height == 0 {
+    if area.width < 12 || area.height < 3 {
         return;
     }
-    let right = area.right();
-    let (thr_w, mem_w, cpu_w, pid_w, gap) = (4u16, 7u16, 4u16, 6u16, 1u16);
-    let thr_x = right.saturating_sub(thr_w);
-    let mem_x = thr_x.saturating_sub(gap + mem_w);
-    let cpu_x = mem_x.saturating_sub(gap + cpu_w);
-    let pid_x = cpu_x.saturating_sub(gap + pid_w);
-    let name_x = area.x + 2;
-    let name_w = pid_x.saturating_sub(name_x + 1) as usize;
-    let detailed = name_w >= 4;
+    let selected = processes.len().min(4);
+    // Each row needs a border plus at least one content row; keep as many as
+    // fit rather than shrinking rows below a readable height.
+    let available = area.height.saturating_sub(2) as usize;
+    let fit = ((available + 1) / (MIN_ROW_HEIGHT as usize + 1)).max(1);
+    let rows = selected.min(fit);
+    if rows == 0 {
+        return;
+    }
+    let gaps = rows.saturating_sub(1);
+    let content = available.saturating_sub(gaps);
+    let base = content / rows;
+    let extra = content % rows;
 
-    let header_style = Style::default().fg(theme.dim);
-    let mut y = area.y;
-    if area.height >= 2 {
-        if detailed {
-            buf.set_stringn(name_x, y, "NAME", name_w, header_style);
-            buf.set_stringn(pid_x, y, "PID", pid_w as usize, header_style);
-            buf.set_stringn(cpu_x, y, "CPU", cpu_w as usize, header_style);
-            buf.set_stringn(mem_x, y, "MEM", mem_w as usize, header_style);
-            buf.set_stringn(thr_x, y, "THR", thr_w as usize, header_style);
-        } else {
-            buf.set_stringn(
-                name_x,
-                y,
-                "NAME",
-                area.width.saturating_sub(2) as usize,
-                header_style,
-            );
-        }
-        y += 1;
+    // Outer box.
+    for x in area.x..area.right() {
+        put(buf, x, area.y, "─", Style::default().fg(theme.dim));
+        put(
+            buf,
+            x,
+            area.bottom() - 1,
+            "─",
+            Style::default().fg(theme.dim),
+        );
+    }
+    put(buf, area.x, area.y, "┌", Style::default().fg(theme.dim));
+    put(
+        buf,
+        area.right() - 1,
+        area.y,
+        "┐",
+        Style::default().fg(theme.dim),
+    );
+    put(
+        buf,
+        area.x,
+        area.bottom() - 1,
+        "└",
+        Style::default().fg(theme.dim),
+    );
+    put(
+        buf,
+        area.right() - 1,
+        area.bottom() - 1,
+        "┘",
+        Style::default().fg(theme.dim),
+    );
+    for y in area.y + 1..area.bottom() - 1 {
+        put(buf, area.x, y, "│", Style::default().fg(theme.dim));
+        put(
+            buf,
+            area.right() - 1,
+            y,
+            "│",
+            Style::default().fg(theme.dim),
+        );
     }
 
-    let index_style = Style::default().fg(theme.background).bg(theme.text);
-    let value_style = Style::default().fg(theme.muted);
-    for (index, process) in processes.iter().enumerate() {
-        if y >= area.bottom() {
+    let mut y = area.y + 1;
+    for (index, process) in processes.iter().take(rows).enumerate() {
+        let height = base + usize::from(index < extra);
+        if height == 0 {
             break;
         }
-        let mut rank = SmallStr::<4>::new();
-        let _ = write!(rank, "{index}");
-        buf.set_string(area.x, y, rank.as_str(), index_style);
-
-        if !detailed {
-            buf.set_stringn(
-                name_x,
+        let row = Rect::new(area.x + 1, y, area.width.saturating_sub(2), height as u16);
+        draw_graph_row(buf, row, app, process, colors[index], theme);
+        y += height as u16;
+        if index + 1 < rows {
+            // Shared divider between consecutive rows.
+            put(buf, area.x, y, "├", Style::default().fg(theme.dim));
+            for x in area.x + 1..area.right() - 1 {
+                put(buf, x, y, "─", Style::default().fg(theme.dim));
+            }
+            put(
+                buf,
+                area.right() - 1,
                 y,
-                &process.name,
-                area.width.saturating_sub(2) as usize,
-                Style::default().fg(colors[index]),
+                "┤",
+                Style::default().fg(theme.dim),
             );
             y += 1;
-            continue;
         }
-
-        buf.set_stringn(
-            name_x,
-            y,
-            &process.name,
-            name_w,
-            Style::default().fg(colors[index]),
-        );
-        let mut value = SmallStr::<16>::new();
-        let _ = write!(value, "{:>width$}", process.pid, width = pid_w as usize);
-        buf.set_stringn(pid_x, y, value.as_str(), pid_w as usize, value_style);
-
-        let mut value = SmallStr::<16>::new();
-        let _ = write!(value, "{:>3.0}%", process.cpu);
-        buf.set_stringn(cpu_x, y, value.as_str(), cpu_w as usize, value_style);
-
-        let memory = human_bytes_compact(process.memory);
-        let mut value = SmallStr::<16>::new();
-        let _ = write!(value, "{memory:>width$}", width = mem_w as usize);
-        buf.set_stringn(mem_x, y, value.as_str(), mem_w as usize, value_style);
-
-        let mut value = SmallStr::<16>::new();
-        let _ = write!(value, "{:>3}t", process.threads);
-        buf.set_stringn(thr_x, y, value.as_str(), thr_w as usize, value_style);
-        y += 1;
     }
 }
 
-/// Mirrored CPU/RAM history for the first selected process.
-fn draw_history(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
-    let history = app.history();
-    let style = app.graph_style();
-    let cpu_max = (history.process_cpu_range().max / 100.0).max(0.01);
-    let ram_max = history.process_ram_range().max.max(1.0);
-    let (top, bottom) = halves(area);
+/// One graph row: CPU/RAM plot on the left and an attached sidebar on the
+/// right. The sidebar shares the outer right border via `┤` tees.
+fn draw_graph_row(
+    buf: &mut Buffer,
+    area: Rect,
+    app: &App,
+    process: &ProcessInfo,
+    color: Color,
+    theme: &Theme,
+) {
+    if area.width < 10 || area.height == 0 {
+        return;
+    }
+    let sidebar_w = (area.width / 3)
+        .clamp(12, 20)
+        .min(area.width.saturating_sub(6));
+    let sidebar_x = area.right() - sidebar_w;
+    let track = app.history().process_track(process.pid);
+    let graph_area = Rect {
+        width: sidebar_x.saturating_sub(area.x),
+        ..area
+    };
+    // Solid block levels, not braille: the card graph reads as bars.
+    draw_process_graph(
+        buf,
+        graph_area,
+        track,
+        crate::config::GraphStyle::Eighths,
+        theme,
+    );
+    draw_sidebar(buf, sidebar_x, area, process, track, color, theme);
+}
 
-    let cpu_columns = cell_columns(&history.proc_cpu, top, style);
+/// Mirrored CPU/RAM history for one process.
+fn draw_process_graph(
+    buf: &mut Buffer,
+    area: Rect,
+    track: Option<&ProcessTrack>,
+    style: crate::config::GraphStyle,
+    theme: &Theme,
+) {
+    if area.width < 4 || area.height == 0 {
+        return;
+    }
+    let empty = Series::default();
+    let (cpu, ram, cpu_range, ram_range) = match track {
+        Some(track) => (
+            &track.cpu,
+            &track.ram,
+            track.cpu_range().max / 100.0,
+            track.ram_range().max,
+        ),
+        None => (&empty, &empty, 0.0, 0.0),
+    };
+    let (top, bottom) = halves(area);
+    let cpu_max = cpu_range.max(0.01);
+    let ram_max = ram_range.max(1.0);
+
+    let cpu_columns = cell_columns(cpu, top, style);
     graph::render_ranged(
         buf,
         top,
@@ -407,36 +482,197 @@ fn draw_history(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
         style,
         false,
     );
-    let ram_columns = cell_columns(&history.proc_ram, bottom, style);
-    graph::render_ranged(
-        buf,
-        bottom,
-        &[line_from(&ram_columns, theme.secondary, theme)],
-        0.0,
-        ram_max,
-        style,
-        true,
-    );
-
-    let mut cpu_label = SmallStr::<16>::new();
-    let _ = write!(cpu_label, "CPU {:.0}%", cpu_max * 100.0);
-    let _ = buf.set_stringn(
-        top.x,
-        top.y,
-        cpu_label.as_str(),
-        top.width as usize,
-        Style::default().fg(theme.muted),
-    );
-    let mut ram_label = SmallStr::<16>::new();
-    let _ = write!(ram_label, "RAM {}", human_bytes_compact(ram_max as u64));
     if bottom.height > 0 {
-        let _ = buf.set_stringn(
-            bottom.x,
-            bottom.bottom() - 1,
-            ram_label.as_str(),
-            bottom.width as usize,
+        let ram_columns = cell_columns(ram, bottom, style);
+        graph::render_ranged(
+            buf,
+            bottom,
+            &[line_from(&ram_columns, theme.secondary, theme)],
+            0.0,
+            ram_max,
+            style,
+            true,
+        );
+    }
+}
+
+/// Sidebar attached to the right border: name on top, fields in the middle,
+/// PID on the bottom.
+fn draw_sidebar(
+    buf: &mut Buffer,
+    x: u16,
+    area: Rect,
+    process: &ProcessInfo,
+    track: Option<&ProcessTrack>,
+    color: Color,
+    theme: &Theme,
+) {
+    let right = area.right() - 1;
+    let bottom = area.bottom() - 1;
+    if x >= right || area.height < 2 {
+        return;
+    }
+    let border = Style::default().fg(theme.dim);
+
+    // Top and bottom joins into the outer right border.
+    put(buf, x, area.y, "┌", border);
+    let mut label = SmallStr::<32>::new();
+    let _ = write!(label, "[{}]", process.name);
+    let room = right.saturating_sub(x + 1) as usize;
+    let clipped = clip(label.as_str(), room);
+    buf.set_stringn(x + 1, area.y, clipped, room, border);
+    for fill in (x + 1 + clipped.chars().count() as u16)..right {
+        put(buf, fill, area.y, "─", border);
+    }
+    put(buf, right, area.y, "┤", border);
+
+    put(buf, x, bottom, "└", border);
+    let mut pid = SmallStr::<16>::new();
+    let _ = write!(pid, "[{}]", process.pid);
+    let room = right.saturating_sub(x + 1) as usize;
+    let clipped = clip(pid.as_str(), room);
+    buf.set_stringn(x + 1, bottom, clipped, room, border);
+    for fill in (x + 1 + clipped.chars().count() as u16)..right {
+        put(buf, fill, bottom, "─", border);
+    }
+    put(buf, right, bottom, "┤", border);
+
+    for y in area.y + 1..bottom {
+        put(buf, x, y, "│", border);
+        put(buf, right, y, "│", border);
+        for cell in x + 1..right {
+            put(buf, cell, y, " ", Style::default());
+        }
+    }
+
+    // Fields, dropped from the bottom as the row gets shorter.
+    let content = bottom.saturating_sub(area.y + 1) as usize;
+    if content == 0 {
+        return;
+    }
+    let field_x = x + 1;
+    let field_w = right.saturating_sub(field_x) as usize;
+    let cpu_max = track.map_or(1.0, |t| (t.cpu_range().max / 100.0).max(0.01));
+    let ram_max = track.map_or(1.0, |t| t.ram_range().max.max(1.0));
+    let spark_w = field_w.saturating_sub(4);
+
+    let mut row = area.y + 1;
+    if content >= 1 {
+        draw_spark_field(
+            buf,
+            field_x,
+            row,
+            field_w,
+            "CPU",
+            track.map(|t| &t.cpu),
+            spark_w,
+            cpu_max,
+            theme.accent,
+            theme,
+        );
+        row += 1;
+    }
+    if content >= 2 {
+        draw_spark_field(
+            buf,
+            field_x,
+            row,
+            field_w,
+            "RAM",
+            track.map(|t| &t.ram),
+            spark_w,
+            ram_max,
+            theme.secondary,
+            theme,
+        );
+        row += 1;
+    }
+    if content >= 3 {
+        let mut text = SmallStr::<32>::new();
+        let _ = write!(text, "Thread {}", process.threads);
+        buf.set_stringn(
+            field_x,
+            row,
+            text.as_str(),
+            field_w,
+            Style::default().fg(theme.text),
+        );
+        row += 1;
+    }
+    if content >= 4 {
+        let mut text = SmallStr::<48>::new();
+        let _ = write!(
+            text,
+            "Usage: {:.0}% {}",
+            process.cpu,
+            human_bytes_compact(process.memory)
+        );
+        buf.set_stringn(
+            field_x,
+            row,
+            text.as_str(),
+            field_w,
             Style::default().fg(theme.muted),
         );
+    }
+
+    // The name label carries the process color.
+    let name_y = area.y;
+    let mut name = SmallStr::<32>::new();
+    let _ = write!(name, "[{}]", process.name);
+    let room = right.saturating_sub(x + 1) as usize;
+    let clipped = clip(name.as_str(), room);
+    buf.set_stringn(x + 1, name_y, clipped, room, Style::default().fg(color));
+}
+
+/// `CPU ` or `RAM ` plus a compact sparkline.
+#[allow(clippy::too_many_arguments)]
+fn draw_spark_field(
+    buf: &mut Buffer,
+    x: u16,
+    y: u16,
+    width: usize,
+    name: &str,
+    series: Option<&Series>,
+    spark_w: usize,
+    max: f32,
+    color: Color,
+    theme: &Theme,
+) {
+    let mut head = SmallStr::<8>::new();
+    let _ = write!(head, "{name} ");
+    buf.set_stringn(x, y, head.as_str(), width, Style::default().fg(theme.muted));
+    if spark_w == 0 {
+        return;
+    }
+    let mut samples = vec![0.0; spark_w];
+    if let Some(series) = series {
+        series.strip(spark_w, &mut samples);
+    }
+    let mut out = String::with_capacity(spark_w);
+    for value in samples {
+        let level = ((value / max).clamp(0.0, 1.0) * 7.0) as usize;
+        out.push(LEVELS[level.min(LEVELS.len() - 1)]);
+    }
+    buf.set_stringn(
+        x + head.as_str().chars().count() as u16,
+        y,
+        &out,
+        spark_w,
+        Style::default().fg(color),
+    );
+}
+
+fn put(buf: &mut Buffer, x: u16, y: u16, text: &str, style: Style) {
+    if x < buf.area.right() && y < buf.area.bottom() {
+        buf.set_string(x, y, text, style);
+    }
+}
+
+fn clip(text: &str, width: usize) -> &str {
+    match text.char_indices().nth(width) {
+        Some((index, _)) => &text[..index],
+        None => text,
     }
 }
 
@@ -532,62 +768,115 @@ mod tests {
     }
 
     #[test]
-    fn single_selection_renders_no_pie() {
-        let mut app = app(vec![process(42, "alpha", 25.0)]);
-        app.resize(Rect::new(0, 0, 80, 24));
-        app.handle_key(ratatui::crossterm::event::KeyCode::Enter);
-        assert!(app.monitor_open());
-
-        let text = screen(&app, 80, 24);
-        assert!(text.contains("MON 42 alpha"), "{text}");
-        assert!(text.contains("NAME"), "{text}");
-        assert!(text.contains("PID"), "{text}");
-        assert!(text.contains("CPU"), "{text}");
-        assert!(text.contains("MEM"), "{text}");
-        assert!(text.contains("THR"), "{text}");
-        assert!(!pie_visible(1), "one selection has no pie");
-        assert!(pie_visible(2));
-    }
-
-    #[test]
-    fn marked_processes_fill_the_pie_in_selection_order() {
-        let mut app = app(vec![
-            process(1, "first", 60.0),
-            process(2, "second", 20.0),
-            process(3, "third", 15.0),
-        ]);
-        app.resize(Rect::new(0, 0, 80, 24));
-        app.handle_key(ratatui::crossterm::event::KeyCode::Enter);
-        // Mark rows in a deliberate order from the monitor panel.
-        app.handle_key(ratatui::crossterm::event::KeyCode::Char(' '));
-        app.handle_key(ratatui::crossterm::event::KeyCode::Down);
-        app.handle_key(ratatui::crossterm::event::KeyCode::Char(' '));
-        assert_eq!(app.process_marks().len(), 2);
-
-        let text = screen(&app, 80, 24);
-        // The legend and table follow mark order.
-        let first = text.find("first").expect("first name");
-        let second = text.find("second").expect("second name");
-        assert!(first < second, "selection order lost: {text}");
-    }
-
-    #[test]
-    fn strip_regions_use_background_colors_not_glyphs() {
+    fn ring_regions_are_solid_backgrounds() {
         let theme = &crate::theme::THEMES[0];
         let a = process(1, "first", 60.0);
         let b = process(2, "second", 20.0);
         let colors = selection_colors(&[&a, &b], theme);
         let mut buf = Buffer::empty(Rect::new(0, 0, 18, 8));
-        draw_pie(&mut buf, Rect::new(0, 0, 18, 8), &[&a, &b], &colors, theme);
+        draw_ring(
+            &mut buf,
+            Rect::new(0, 0, 18, 8),
+            &[&a, &b],
+            &colors,
+            RingMetric::Cpu,
+        );
 
-        for x in 0..18 {
-            assert_eq!(buf[(x, 0)].symbol(), " ", "no text in the strip");
+        let mut seen = std::collections::BTreeSet::new();
+        for y in 0..8 {
+            for x in 0..18 {
+                let hole = (2..16).contains(&x) && (1..7).contains(&y);
+                if hole {
+                    continue;
+                }
+                assert_eq!(buf[(x, y)].symbol(), " ", "ring carries no glyph");
+                let bg = buf[(x, y)].bg;
+                assert!(
+                    bg == colors[0] || bg == colors[1],
+                    "ring cell ({x},{y}) has {bg:?}"
+                );
+                seen.insert(format!("{bg:?}"));
+            }
         }
-        assert_eq!(buf[(0, 0)].bg, colors[0]);
-        assert_eq!(buf[(17, 0)].bg, colors[1]);
-        let distinct: std::collections::BTreeSet<_> =
-            (0..18).map(|x| format!("{:?}", buf[(x, 0)].bg)).collect();
-        assert_eq!(distinct.len(), 2, "one solid region per process");
+        assert_eq!(seen.len(), 2, "one solid region per process");
+    }
+
+    #[test]
+    fn two_rings_can_use_different_shares() {
+        let theme = &crate::theme::THEMES[0];
+        let a = process(1, "first", 60.0);
+        let b = process(2, "second", 20.0);
+        let colors = selection_colors(&[&a, &b], theme);
+        let mut cpu = Buffer::empty(Rect::new(0, 0, 18, 8));
+        let mut ram = Buffer::empty(Rect::new(0, 0, 18, 8));
+        draw_ring(
+            &mut cpu,
+            Rect::new(0, 0, 18, 8),
+            &[&a, &b],
+            &colors,
+            RingMetric::Cpu,
+        );
+        draw_ring(
+            &mut ram,
+            Rect::new(0, 0, 18, 8),
+            &[&a, &b],
+            &colors,
+            RingMetric::Ram,
+        );
+        let count = |buf: &Buffer| {
+            (0..8)
+                .flat_map(|y| (0..18).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    let hole = (2..16).contains(&x) && (1..7).contains(&y);
+                    !hole && buf[(x, y)].bg == colors[0]
+                })
+                .count()
+        };
+        let cpu_cells = count(&cpu);
+        let ram_cells = count(&ram);
+        assert_ne!(cpu_cells, ram_cells, "CPU and RAM shares differ");
+    }
+
+    #[test]
+    fn graph_rows_share_borders_and_attach_the_sidebar() {
+        let mut app = app(vec![process(1, "alpha", 60.0), process(2, "beta", 20.0)]);
+        app.resize(Rect::new(0, 0, 120, 40));
+        app.handle_key(ratatui::crossterm::event::KeyCode::Enter);
+        assert!(app.monitor_open());
+        // Mark a second process so the monitor has two rows.
+        app.handle_key(ratatui::crossterm::event::KeyCode::Char(' '));
+        app.handle_key(ratatui::crossterm::event::KeyCode::Down);
+        app.handle_key(ratatui::crossterm::event::KeyCode::Char(' '));
+        let processes = app.monitor_processes();
+        assert_eq!(processes.len(), 2);
+        let colors = selection_colors(&processes, &crate::theme::THEMES[0]);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 60, 12));
+        draw_graph_rows(
+            &mut buf,
+            Rect::new(0, 0, 60, 12),
+            &app,
+            &processes,
+            &colors,
+            &crate::theme::THEMES[0],
+        );
+        let text: String = buf.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(text.contains("┌"), "{text}");
+        assert!(text.contains("├"), "shared divider missing: {text}");
+        assert!(text.contains("└"), "{text}");
+        assert!(text.contains("[alpha]"), "{text}");
+        assert!(text.contains("[1]"), "{text}");
+        assert!(text.contains("Thread 4"), "{text}");
+    }
+
+    #[test]
+    fn single_selection_skips_the_rings() {
+        let mut app = app(vec![process(42, "alpha", 25.0)]);
+        app.resize(Rect::new(0, 0, 80, 24));
+        app.handle_key(ratatui::crossterm::event::KeyCode::Enter);
+        assert!(app.monitor_open());
+        assert!(app.monitor_processes().len() < 2);
+        let text = screen(&app, 80, 24);
+        assert!(text.contains("[alpha]"), "{text}");
     }
 
     #[test]

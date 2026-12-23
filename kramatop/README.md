@@ -110,17 +110,16 @@ and raised neutral backgrounds.
 
 `Enter` on the process table opens a separate monitor panel. It charts up to
 four processes: the rows marked with `Space`, in selection order, or the
-cursor row when nothing is marked. With two or more selections, a solid color
-strip splits the CPU share in selection order; each region and its legend name
-use that process's own color, derived from its name and PID, with no reserved
-cells. The strip is background color only (no glyph text) inside a closed
-legend box. A single selection draws no strip at all: just the table and the
-graph. Beside it, a compact table lists each process's name, PID, CPU, memory
-and thread count. When the panel is tall enough, a mirrored CPU-style graph of
-the first selection fills the rest (CPU grows upward from the midline, resident memory
-hangs downward). `↑`/`↓` still move the process selection while the monitor
-has focus. `Esc`, `Enter` again, or the panel's `[X]` closes it; hiding the
-process panel closes it too.
+cursor row when nothing is marked. When the panel is tall enough, a CPU ring
+and a RAM ring sit in one row, each painting the selection's share as solid
+background regions with a legend in the hole. Below them, one continuous graph
+box stacks a row per process, separated by shared `├…┤` dividers. Each row has
+a CPU/RAM graph (CPU grows upward, resident memory hangs downward) and an
+attached sidebar carrying the process name, CPU and RAM sparklines, thread
+count, usage (`n%` and memory) and PID. Cards take precedence over the rings
+when the panel is short. `↑`/`↓` still move the process selection while the
+monitor has focus. `Esc`, `Enter` again, or the panel's `[X]` closes it; hiding
+the process panel closes it too.
 
 The CPU panel is graph-only (there is no CPU detail panel); its graph carries
 a small thread box on its right, vertically

@@ -242,6 +242,28 @@ fn percent_range(series: &Series) -> Range {
     Range::from_zero(series.max() * 100.0, MIN_PERCENT_SPAN).clamp(0.0, 100.0)
 }
 
+/// One monitored process: CPU usage (`0..=1`) and resident memory in bytes.
+#[derive(Default)]
+pub struct ProcessTrack {
+    pub pid: u32,
+    pub cpu: Series,
+    pub ram: Series,
+    range_cpu: Range,
+    range_ram: Range,
+}
+
+impl ProcessTrack {
+    /// CPU usage range in percent.
+    pub fn cpu_range(&self) -> Range {
+        self.range_cpu
+    }
+
+    /// Resident memory range in bytes.
+    pub fn ram_range(&self) -> Range {
+        self.range_ram
+    }
+}
+
 /// Every series the graphs draw.
 pub struct History {
     pub cpu: Series,
@@ -263,11 +285,8 @@ pub struct History {
     pub disk_write: Series,
     /// Used fraction of the mount selected in the disk panel.
     pub disk_used: Series,
-    /// CPU and resident memory of the process selected in the monitor.
-    pub proc_cpu: Series,
-    pub proc_ram: Series,
-    /// PID whose samples `proc_cpu` / `proc_ram` hold.
-    proc_pid: Option<u32>,
+    /// Per-process CPU and resident-memory histories for the monitor cards.
+    pub process_tracks: Vec<ProcessTrack>,
     /// Total memory, needed to turn the cached ratio into a gibibyte range.
     ram_total: u64,
     // Axis ranges are recomputed once per push, never per frame.
@@ -280,8 +299,6 @@ pub struct History {
     range_gpu: Range,
     range_disk_io: Range,
     range_disk_used: Range,
-    range_proc_cpu: Range,
-    range_proc_ram: Range,
     /// Incremented on every push, so the renderer can tell when the graphs
     /// have new data even if the quantized snapshot values did not change.
     generation: u64,
@@ -310,9 +327,7 @@ impl History {
             disk_read: Series::default(),
             disk_write: Series::default(),
             disk_used: Series::default(),
-            proc_cpu: Series::default(),
-            proc_ram: Series::default(),
-            proc_pid: None,
+            process_tracks: Vec::new(),
             ram_total: 0,
             range_cpu: Range::ZERO,
             range_temp: Range::ZERO,
@@ -323,8 +338,6 @@ impl History {
             range_gpu: Range::ZERO,
             range_disk_io: Range::ZERO,
             range_disk_used: Range::ZERO,
-            range_proc_cpu: Range::ZERO,
-            range_proc_ram: Range::ZERO,
             clock: 0,
             generation: 0,
             plot_cache: RefCell::new(vec![None; PLOT_CACHE_SLOTS]),
@@ -430,45 +443,53 @@ impl History {
         self.generation = self.generation.wrapping_add(1);
     }
 
-    /// Records one sample for the monitored process. Changing the PID (or
-    /// clearing it) starts both series over so the graph never mixes two
-    /// processes.
-    pub fn track_process(&mut self, pid: Option<u32>, cpu: f32, ram: u64, now_ms: u64) {
-        if pid != self.proc_pid {
-            self.proc_pid = pid;
-            self.proc_cpu = Series::default();
-            self.proc_ram = Series::default();
+    /// Keeps exactly the tracks for `pids`, in that order, preserving the
+    /// history of PIDs that stay selected and starting the rest fresh.
+    pub fn sync_process_tracks(&mut self, pids: &[u32]) -> bool {
+        let before: Vec<u32> = self.process_tracks.iter().map(|track| track.pid).collect();
+        let mut old = std::mem::take(&mut self.process_tracks);
+        let mut next = Vec::with_capacity(pids.len());
+        for pid in pids {
+            if let Some(position) = old.iter().position(|track| track.pid == *pid) {
+                next.push(old.swap_remove(position));
+            } else {
+                next.push(ProcessTrack {
+                    pid: *pid,
+                    ..ProcessTrack::default()
+                });
+            }
         }
-        let Some(_) = pid else {
-            self.range_proc_cpu = Range::ZERO;
-            self.range_proc_ram = Range::ZERO;
-            return;
-        };
-        self.proc_cpu.push_at(cpu.clamp(0.0, 1.0), now_ms);
-        self.proc_ram.push_at(ram as f32, now_ms);
-        self.range_proc_cpu = percent_range(&self.proc_cpu);
-        self.range_proc_ram = Range::from_zero(self.proc_ram.max(), 1024.0);
+        let after: Vec<u32> = next.iter().map(|track| track.pid).collect();
+        self.process_tracks = next;
+        let changed = before != after;
+        if changed {
+            self.generation = self.generation.wrapping_add(1);
+        }
+        changed
+    }
+
+    /// Records one sample for every tracked process.
+    pub fn push_process_samples(&mut self, samples: &[(u32, f32, u64)], now_ms: u64) {
+        for (pid, cpu, ram) in samples {
+            if let Some(track) = self.process_tracks.iter_mut().find(|t| t.pid == *pid) {
+                track.cpu.push_at(cpu.clamp(0.0, 1.0), now_ms);
+                track.ram.push_at(*ram as f32, now_ms);
+                track.range_cpu = percent_range(&track.cpu);
+                track.range_ram = Range::from_zero(track.ram.max(), 1024.0);
+            }
+        }
         self.generation = self.generation.wrapping_add(1);
     }
 
-    /// Forgets the monitored process.
-    pub fn reset_process(&mut self) {
-        self.proc_pid = None;
-        self.proc_cpu = Series::default();
-        self.proc_ram = Series::default();
-        self.range_proc_cpu = Range::ZERO;
-        self.range_proc_ram = Range::ZERO;
+    /// Forgets every monitored process.
+    pub fn reset_process_tracks(&mut self) {
+        self.process_tracks.clear();
         self.generation = self.generation.wrapping_add(1);
     }
 
-    /// CPU usage range of the monitored process, in percent.
-    pub fn process_cpu_range(&self) -> Range {
-        self.range_proc_cpu
-    }
-
-    /// Resident memory range of the monitored process, in bytes.
-    pub fn process_ram_range(&self) -> Range {
-        self.range_proc_ram
+    /// Track for one monitored PID.
+    pub fn process_track(&self, pid: u32) -> Option<&ProcessTrack> {
+        self.process_tracks.iter().find(|track| track.pid == pid)
     }
 
     pub fn cpu_range(&self) -> Range {
@@ -565,21 +586,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn process_history_resets_when_the_pid_changes() {
+    fn process_tracks_follow_the_selection() {
         let mut history = History::new();
-        history.track_process(Some(1), 0.2, 100, 0);
-        history.track_process(Some(1), 0.4, 200, 1000);
-        assert_eq!(history.proc_cpu.len(), 2);
-        assert_eq!(history.proc_ram.len(), 2);
-        assert_eq!(history.proc_pid, Some(1));
+        history.sync_process_tracks(&[1, 2]);
+        history.push_process_samples(&[(1, 0.2, 100), (2, 0.5, 300)], 0);
+        history.push_process_samples(&[(1, 0.4, 200), (2, 0.1, 400)], 1000);
+        let one = history.process_track(1).expect("track 1");
+        assert_eq!(one.cpu.len(), 2);
+        assert_eq!(one.ram.len(), 2);
+        assert_eq!(one.pid, 1);
 
-        history.track_process(Some(2), 0.1, 50, 2000);
-        assert_eq!(history.proc_pid, Some(2));
-        assert_eq!(history.proc_cpu.len(), 1, "new PID starts a new series");
+        // Reordering keeps each PID's history.
+        history.sync_process_tracks(&[2, 1]);
+        assert_eq!(history.process_tracks[0].pid, 2);
+        assert_eq!(history.process_track(1).unwrap().cpu.len(), 2);
 
-        history.track_process(None, 0.0, 0, 3000);
-        assert_eq!(history.proc_pid, None);
-        assert_eq!(history.proc_cpu.len(), 0, "no series without a PID");
+        // A PID that leaves the selection is dropped.
+        history.sync_process_tracks(&[2]);
+        assert!(history.process_track(1).is_none());
+        history.reset_process_tracks();
+        assert!(history.process_tracks.is_empty());
     }
 
     #[test]

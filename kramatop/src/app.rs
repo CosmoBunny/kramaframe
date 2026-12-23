@@ -800,7 +800,7 @@ impl App {
         if !self.panels.is_shown(Panel::Process) && self.panels.is_shown(Panel::Monitor) {
             self.panels.toggle(Panel::Monitor, Mode::Detail);
             self.monitor_pid = None;
-            self.history.reset_process();
+            self.history.reset_process_tracks();
         }
         self.custom_layout = true;
         self.session_dirty = true;
@@ -1510,10 +1510,9 @@ impl App {
         if !self.monitor_open() {
             return;
         }
-        let pid = self.monitor_processes().first().map(|process| process.pid);
-        if pid != self.monitor_pid {
-            self.monitor_pid = pid;
-            self.history.reset_process();
+        let pids: Vec<u32> = self.monitor_processes().iter().map(|p| p.pid).collect();
+        self.monitor_pid = pids.first().copied();
+        if self.history.sync_process_tracks(&pids) {
             // Seed the fresh series with the current sample so the graph is
             // not empty until the next metrics tick.
             self.push_monitor_sample();
@@ -1523,16 +1522,6 @@ impl App {
     /// Whether the monitor panel is on screen.
     pub fn monitor_open(&self) -> bool {
         self.panels.is_shown(Panel::Monitor)
-    }
-
-    /// Process the monitor is showing, looked up by PID so it keeps working
-    /// after the table re-sorts.
-    pub fn monitored_process(&self) -> Option<&ProcessInfo> {
-        let pid = self.monitor_pid?;
-        self.snapshot
-            .processes
-            .iter()
-            .find(|process| process.pid == pid)
     }
 
     /// Opens or closes the monitor panel for the selected process.
@@ -1546,9 +1535,10 @@ impl App {
         };
         self.panels.set(Panel::Monitor, Mode::Detail);
         self.monitor_pid = Some(pid);
-        self.history.reset_process();
+        self.history.reset_process_tracks();
         self.after_visibility(Panel::Monitor, false, true);
-        self.push_monitor_sample();
+        // Sync seeds the new tracks with the current sample.
+        self.sync_monitor_target();
         self.set_focus(Panel::Monitor);
     }
 
@@ -1559,7 +1549,7 @@ impl App {
         }
         self.panels.toggle(Panel::Monitor, Mode::Detail);
         self.monitor_pid = None;
-        self.history.reset_process();
+        self.history.reset_process_tracks();
         self.after_visibility(Panel::Monitor, true, false);
     }
 
@@ -1569,19 +1559,13 @@ impl App {
             return;
         }
         let now = self.elapsed.as_millis() as u64;
-        let sample = self.monitor_pid.and_then(|pid| {
-            self.snapshot
-                .processes
-                .iter()
-                .find(|process| process.pid == pid)
-                .map(|process| (pid, process.cpu, process.memory))
-        });
-        match sample {
-            Some((pid, cpu, memory)) => {
-                self.history
-                    .track_process(Some(pid), cpu / 100.0, memory, now)
-            }
-            None => self.history.track_process(None, 0.0, 0, now),
+        let samples: Vec<(u32, f32, u64)> = self
+            .monitor_processes()
+            .iter()
+            .map(|process| (process.pid, process.cpu / 100.0, process.memory))
+            .collect();
+        if !samples.is_empty() {
+            self.history.push_process_samples(&samples, now);
         }
     }
 
@@ -2102,17 +2086,21 @@ mod tests {
         app.handle_key(KeyCode::Enter);
         assert!(app.monitor_open());
         assert_eq!(
-            app.monitored_process().map(|process| process.pid),
+            app.monitor_processes().first().map(|process| process.pid),
             Some(102)
         );
 
         // Moving the cursor retargets the monitor and resets its history.
         app.handle_key(KeyCode::Down);
         assert_eq!(
-            app.monitored_process().map(|process| process.pid),
+            app.monitor_processes().first().map(|process| process.pid),
             Some(101)
         );
-        assert_eq!(app.history().proc_cpu.len(), 1, "reset then reseeded");
+        assert_eq!(
+            app.history().process_tracks[0].cpu.len(),
+            1,
+            "reset then reseeded"
+        );
 
         // Esc closes the monitor first, not the menu.
         app.handle_key(KeyCode::Esc);
