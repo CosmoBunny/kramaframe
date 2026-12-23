@@ -108,12 +108,12 @@ no extra column; `↑`/`↓`, `j`/`k` and the mouse wheel scroll the window. `Sh
 overlays, and the palette gained `text` and `surface` roles for primary text
 and raised neutral backgrounds.
 
-`Enter` on a selected process opens a floating monitor container. It follows
-the cursor as the table is navigated and draws a mirrored graph in the CPU
-style: CPU usage grows upward from the midline and resident memory hangs
-downward, with the current `CPU …%  RAM …` values underneath. `Esc`, `Enter`
-again, or the container's `[X]` closes it; switching away from the process
-panel closes it too.
+`Enter` on a selected process opens a separate monitor panel. It follows the
+cursor as the table is navigated (the monitor panel also accepts `↑`/`↓`) and
+draws a mirrored graph in the CPU style: CPU usage grows upward from the
+midline and resident memory hangs downward, with the current
+`CPU …%  RAM …` values underneath. `Esc`, `Enter` again, or the panel's `[X]`
+closes it; hiding the process panel closes it too.
 
 The CPU panel is graph-only (there is no CPU detail panel); its graph carries
 a small thread box on its right, vertically
@@ -197,6 +197,7 @@ kramatop/
 │       ├── net.rs       # network panel
 │       ├── gpu.rs       # GPU panel
 │       ├── process.rs   # process table
+│       ├── monitor.rs   # selected-process CPU/RAM monitor panel
 │       ├── disk.rs      # mount floppy gauge and details
 │       ├── graph.rs     # history graph renderer (braille/blocks)
 │       ├── graphs.rs    # the graph panels

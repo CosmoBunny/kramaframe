@@ -1,4 +1,4 @@
-//! Selected-process monitor: a floating container with a mirrored graph.
+//! Selected-process monitor: its own panel with a mirrored graph.
 //!
 //! The upper half shows the process's CPU usage and the lower half its
 //! resident memory, matching the CPU graph's split style.
@@ -9,52 +9,46 @@ use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
-use ratatui::widgets::{Clear, Widget};
 
 use crate::app::App;
 use crate::fmt::SmallStr;
+use crate::layout::Panel;
 use crate::theme::Theme;
 use crate::ui::frame;
 use crate::ui::graph;
 use crate::ui::graphs::{cell_columns, halves, last, line_from};
 use crate::ui::memory::human_bytes_compact;
 
-/// Monitor overlay placed inside the process panel.
-pub fn overlay_rect(area: Rect) -> Rect {
-    if area.width < 12 || area.height < 5 {
-        return Rect::default();
-    }
-    let width = (area.width * 3 / 4).clamp(20, 64).min(area.width);
-    let height = (area.height * 2 / 3).clamp(5, 14).min(area.height);
-    Rect::new(
-        area.x + (area.width - width) / 2,
-        area.y + (area.height - height) / 2,
-        width,
-        height,
-    )
-}
-
 pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
     if !app.monitor_open() {
         return;
     }
-    let rect = overlay_rect(area);
-    if rect.width < 10 || rect.height < 4 {
-        return;
-    }
-    Clear.render(rect, f.buffer_mut());
-
-    let Some(process) = app.monitored_process() else {
-        let inner = frame::render(f.buffer_mut(), rect, "MONITOR", true, 1.0, &[], theme);
-        draw_message(f.buffer_mut(), inner, "no process selected", theme);
-        return;
-    };
+    let process = app.monitored_process();
     let mut title = SmallStr::<64>::new();
-    let _ = write!(title, "MON {} {}", process.pid, process.name);
-    let inner = frame::render(f.buffer_mut(), rect, title.as_str(), true, 1.0, &[], theme);
+    match process {
+        Some(process) => {
+            let _ = write!(title, "MON {} {}", process.pid, process.name);
+        }
+        None => {
+            let _ = write!(title, "MONITOR");
+        }
+    }
+    let inner = frame::render(
+        f.buffer_mut(),
+        area,
+        title.as_str(),
+        app.focused_panel() == Panel::Monitor,
+        app.focus_progress(Panel::Monitor),
+        &[],
+        theme,
+    );
     if inner.width == 0 || inner.height == 0 {
         return;
     }
+    let Some(process) = process else {
+        draw_message(f.buffer_mut(), inner, "no process selected", theme);
+        return;
+    };
 
     let history = app.history();
     let style = app.graph_style();
@@ -184,24 +178,12 @@ mod tests {
     }
 
     #[test]
-    fn overlay_stays_inside_and_centered() {
-        let area = Rect::new(0, 0, 80, 24);
-        let rect = overlay_rect(area);
-        assert!(rect.width > 0 && rect.height > 0);
-        assert!(rect.x >= area.x && rect.right() <= area.right());
-        assert!(rect.y >= area.y && rect.bottom() <= area.bottom());
-        assert_eq!(rect.x, area.x + (area.width - rect.width) / 2);
-        assert_eq!(rect.y, area.y + (area.height - rect.height) / 2);
-        // Too small to host the container.
-        assert_eq!(overlay_rect(Rect::new(0, 0, 8, 4)), Rect::default());
-    }
-
-    #[test]
     fn renders_cpu_and_ram_halves_for_the_selected_process() {
         let mut app = app(vec![process(42, "alpha")]);
         app.resize(Rect::new(0, 0, 80, 24));
         app.handle_key(ratatui::crossterm::event::KeyCode::Enter);
         assert!(app.monitor_open());
+        assert!(app.panels().is_shown(Panel::Monitor));
 
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal
@@ -220,11 +202,10 @@ mod tests {
     }
 
     #[test]
-    fn empty_selection_shows_a_message() {
+    fn empty_selection_does_not_open_the_container() {
         let mut app = app(Vec::new());
         app.resize(Rect::new(0, 0, 80, 24));
         app.handle_key(ratatui::crossterm::event::KeyCode::Enter);
-        // Nothing to monitor: the container does not open.
         assert!(!app.monitor_open());
     }
 }

@@ -30,11 +30,6 @@ pub fn render(f: &mut Frame, app: &App) {
     }
     draw_panel(f, app, focused);
 
-    // The monitor floats over the process table, below the menu and help.
-    if app.monitor_open() {
-        monitor::render(f, app, app.panel_rect(Panel::Process), &app.theme());
-    }
-
     // Overlays sit on top of every panel.
     let menu = app.animator().menu();
     if app.menu_open() || menu > 0.01 {
@@ -77,6 +72,7 @@ fn draw_panel(f: &mut Frame, app: &App, panel: Panel) {
         (Panel::Disk, Some(Mode::Graph)) => {
             graphs::render(f, app, rect, &theme, graphs::GraphKind::Disk)
         }
+        (Panel::Monitor, Some(Mode::Detail)) => monitor::render(f, app, rect, &theme),
         _ => {}
     }
 }

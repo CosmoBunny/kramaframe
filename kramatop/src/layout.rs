@@ -19,9 +19,10 @@ pub enum Panel {
     Cpu = 3,
     Ram = 4,
     Disk = 5,
+    Monitor = 6,
 }
 
-pub const PANEL_COUNT: usize = 6;
+pub const PANEL_COUNT: usize = 7;
 
 /// Entries listed in the menu: six panels plus the graph style row.
 pub const MENU_ENTRIES: usize = 7;
@@ -48,6 +49,7 @@ impl Panel {
         Panel::Cpu,
         Panel::Ram,
         Panel::Disk,
+        Panel::Monitor,
     ];
 
     pub fn index(self) -> usize {
@@ -64,14 +66,16 @@ impl Panel {
     pub fn supports_mode(self, mode: Mode) -> bool {
         !matches!(
             (self, mode),
-            (Panel::Process, Mode::Graph) | (Panel::Cpu, Mode::Detail)
+            (Panel::Process, Mode::Graph)
+                | (Panel::Cpu, Mode::Detail)
+                | (Panel::Monitor, Mode::Graph)
         )
     }
 
     /// The only mode a single-mode panel supports.
     pub fn only_mode(self) -> Option<Mode> {
         match self {
-            Panel::Process => Some(Mode::Detail),
+            Panel::Process | Panel::Monitor => Some(Mode::Detail),
             Panel::Cpu => Some(Mode::Graph),
             _ => None,
         }
@@ -86,12 +90,20 @@ impl Panel {
             Panel::Cpu => "CPU",
             Panel::Ram => "RAM",
             Panel::Disk => "Disk",
+            Panel::Monitor => "Process monitor",
         }
     }
 }
 
 /// Module panels in tiling order (the process table is split off).
-pub const PANEL_ORDER: [Panel; 5] = [Panel::Cpu, Panel::Ram, Panel::Net, Panel::Disk, Panel::Gpu];
+pub const PANEL_ORDER: [Panel; 6] = [
+    Panel::Cpu,
+    Panel::Ram,
+    Panel::Net,
+    Panel::Disk,
+    Panel::Gpu,
+    Panel::Monitor,
+];
 
 /// How a module is drawn: detailed values or a history graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -248,7 +260,7 @@ mod tests {
         assert_eq!(Panel::from_menu(4), Some(Panel::Disk));
         assert_eq!(Panel::from_menu(5), Some(Panel::Gpu));
         assert_eq!(Panel::from_menu(6), None, "the style row has no panel");
-        assert_eq!(PANEL_COUNT, 6);
+        assert_eq!(PANEL_COUNT, 7);
     }
 
     #[test]

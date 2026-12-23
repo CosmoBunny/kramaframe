@@ -17,7 +17,7 @@ use crate::layout::{self, Dir, Edges, Mode, PANEL_COUNT, Panel, PanelSet, Tiling
 use crate::metrics::{Metrics, ProcessInfo, SystemSnapshot};
 use crate::profile::{Profile, Section};
 use crate::theme::Theme;
-use crate::ui::{bar, cpu, frame, memory, monitor};
+use crate::ui::{bar, cpu, frame, memory};
 
 /// Smallest sibling area, as a share of the larger one, that `Alt+O` will
 /// rotate: below this the split is too lopsided to transpose.
@@ -139,8 +139,7 @@ pub struct App {
     search_open: bool,
     process_cursor: usize,
     process_marks: BTreeSet<u32>,
-    /// Whether the selected-process monitor overlay is open, and its PID.
-    monitor_open: bool,
+    /// PID the process monitor is following.
     monitor_pid: Option<u32>,
     /// Mount selected in the disk panel.
     disk_selected: usize,
@@ -216,7 +215,6 @@ impl App {
             search_open: false,
             process_cursor: 0,
             process_marks: BTreeSet::new(),
-            monitor_open: false,
             monitor_pid: None,
             disk_selected: 0,
             quit: false,
@@ -411,9 +409,6 @@ impl App {
         }
         if self.search_open && panel != Panel::Process {
             self.close_search(true);
-        }
-        if self.monitor_open && panel != Panel::Process {
-            self.close_monitor();
         }
         self.animator.toggle_focus(self.focused, false);
         self.animator.toggle_focus(panel, true);
@@ -643,12 +638,16 @@ impl App {
                 self.move_disk_selection(1);
             }
             KeyCode::Up | KeyCode::Char('k')
-                if !self.menu_open && !self.show_help && self.process_focused() =>
+                if !self.menu_open
+                    && !self.show_help
+                    && (self.process_focused() || self.focused == Panel::Monitor) =>
             {
                 self.move_process_cursor(-1);
             }
             KeyCode::Down | KeyCode::Char('j')
-                if !self.menu_open && !self.show_help && self.process_focused() =>
+                if !self.menu_open
+                    && !self.show_help
+                    && (self.process_focused() || self.focused == Panel::Monitor) =>
             {
                 self.move_process_cursor(1);
             }
@@ -665,8 +664,8 @@ impl App {
             }
 
             KeyCode::Esc => {
-                if self.monitor_open {
-                    self.close_monitor();
+                if self.monitor_open() {
+                    self.hide_monitor();
                 } else if self.menu_open {
                     self.menu_open = false;
                     self.animator.toggle_menu(false);
@@ -694,7 +693,9 @@ impl App {
                 self.apply_menu(index);
             }
             KeyCode::Enter
-                if !self.show_help && self.focused == Panel::Process && !self.menu_open =>
+                if !self.show_help
+                    && !self.menu_open
+                    && matches!(self.focused, Panel::Process | Panel::Monitor) =>
             {
                 self.toggle_monitor();
             }
@@ -767,9 +768,15 @@ impl App {
         }
     }
 
-    fn after_visibility(&mut self, panel: Panel, was_shown: bool, now_shown: bool) {
+    fn after_visibility(&mut self, _panel: Panel, was_shown: bool, now_shown: bool) {
         if was_shown == now_shown {
             return;
+        }
+        // The monitor is a view of the process table, so it cannot outlive it.
+        if !self.panels.is_shown(Panel::Process) && self.panels.is_shown(Panel::Monitor) {
+            self.panels.toggle(Panel::Monitor, Mode::Detail);
+            self.monitor_pid = None;
+            self.history.reset_process();
         }
         self.custom_layout = true;
         self.session_dirty = true;
@@ -780,14 +787,11 @@ impl App {
             .set_process_active(self.panels.is_shown(Panel::Process));
         self.metrics
             .set_disk_active(self.panels.is_shown(Panel::Disk));
-        if !now_shown && self.focused == panel {
+        if !self.panels.is_shown(self.focused) {
             self.ensure_focus();
         }
         if !self.panels.is_shown(Panel::Process) && self.search_open {
             self.close_search(true);
-        }
-        if !self.panels.is_shown(Panel::Process) {
-            self.close_monitor();
         }
     }
 
@@ -918,19 +922,6 @@ impl App {
         }
         if self.menu_open || self.show_help {
             return;
-        }
-        if self.monitor_open {
-            let rect = monitor::overlay_rect(self.rects[Panel::Process.index()]);
-            if contains(rect, mouse.column, mouse.row) {
-                if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
-                    && frame::close_rect(rect)
-                        .is_some_and(|close| contains(close, mouse.column, mouse.row))
-                {
-                    self.close_monitor();
-                }
-                // The overlay swallows clicks on the table underneath.
-                return;
-            }
         }
         if !self.search_open
             && self.panels.is_shown(Panel::Process)
@@ -1444,7 +1435,7 @@ impl App {
     /// Keeps the monitor pointed at the selected row, resetting its history
     /// when the selection changes.
     fn sync_monitor_target(&mut self) {
-        if !self.monitor_open {
+        if !self.monitor_open() {
             return;
         }
         let pid = self.selected_process().map(|process| process.pid);
@@ -1457,9 +1448,9 @@ impl App {
         }
     }
 
-    /// Whether the selected-process monitor is open.
+    /// Whether the monitor panel is on screen.
     pub fn monitor_open(&self) -> bool {
-        self.monitor_open
+        self.panels.is_shown(Panel::Monitor)
     }
 
     /// Process the monitor is showing, looked up by PID so it keeps working
@@ -1472,37 +1463,37 @@ impl App {
             .find(|process| process.pid == pid)
     }
 
-    /// Opens or closes the monitor for the selected process.
+    /// Opens or closes the monitor panel for the selected process.
     fn toggle_monitor(&mut self) {
-        if self.monitor_open {
-            self.close_monitor();
-            return;
-        }
-        if !self.process_focused() {
+        if self.monitor_open() {
+            self.hide_monitor();
             return;
         }
         let Some(pid) = self.selected_process().map(|process| process.pid) else {
             return;
         };
-        self.monitor_open = true;
+        self.panels.set(Panel::Monitor, Mode::Detail);
         self.monitor_pid = Some(pid);
         self.history.reset_process();
+        self.after_visibility(Panel::Monitor, false, true);
         self.push_monitor_sample();
+        self.set_focus(Panel::Monitor);
     }
 
-    /// Closes the monitor and drops its history.
-    fn close_monitor(&mut self) {
-        if !self.monitor_open {
+    /// Hides the monitor panel and drops its history.
+    fn hide_monitor(&mut self) {
+        if !self.monitor_open() {
             return;
         }
-        self.monitor_open = false;
+        self.panels.toggle(Panel::Monitor, Mode::Detail);
         self.monitor_pid = None;
         self.history.reset_process();
+        self.after_visibility(Panel::Monitor, true, false);
     }
 
     /// Pushes the monitored process's current CPU and memory into history.
     fn push_monitor_sample(&mut self) {
-        if !self.monitor_open {
+        if !self.monitor_open() {
             return;
         }
         let now = self.elapsed.as_millis() as u64;
@@ -1550,6 +1541,7 @@ impl App {
             // The process table has no footer action: `f` searches and the
             // menu opens with `m` or `Esc`.
             (Panel::Process, Some(_)) => &[],
+            (Panel::Monitor, Some(_)) => &[],
             (Panel::Cpu, Some(Mode::Graph)) => &["freq"],
             (_, Some(Mode::Detail)) => &["graph"],
             (_, Some(Mode::Graph)) => &["detail"],
@@ -1693,7 +1685,7 @@ impl App {
         }
         hash.u32(u32::from(self.search_open));
         hash.u32(quantize_unit(self.animator.search()));
-        hash.u32(u32::from(self.monitor_open));
+        hash.u32(u32::from(self.monitor_open()));
         hash.u32(self.monitor_pid.unwrap_or(0));
         hash.u64(self.theme_index as u64);
         hash.u32(u32::from(self.show_help));

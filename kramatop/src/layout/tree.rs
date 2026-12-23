@@ -836,6 +836,7 @@ impl Panel {
             Panel::Cpu => "cpu",
             Panel::Ram => "ram",
             Panel::Disk => "disk",
+            Panel::Monitor => "monitor",
         }
     }
 
@@ -847,6 +848,7 @@ impl Panel {
             "cpu" => Some(Panel::Cpu),
             "ram" => Some(Panel::Ram),
             "disk" => Some(Panel::Disk),
+            "monitor" => Some(Panel::Monitor),
             _ => None,
         }
     }
