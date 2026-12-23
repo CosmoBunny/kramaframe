@@ -127,7 +127,6 @@ fn run(
     store: &SessionStore,
 ) -> Result<Option<String>, Box<dyn std::error::Error>> {
     let started = Instant::now();
-    let tick_rate = app.frame_period();
     let size = terminal.size()?;
     app.resize(Rect::new(0, 0, size.width, size.height));
     let mut last = Instant::now();
@@ -135,6 +134,8 @@ fn run(
     let mut last_signature = None;
 
     while !app.quit() {
+        // The menu can change the frame rate at runtime.
+        let tick_rate = app.frame_period();
         // Cheap fingerprint first; the hybrid check below decides whether to
         // actually paint this iteration.
         let timer = Instant::now();

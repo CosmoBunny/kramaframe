@@ -233,7 +233,7 @@ fn render_search(buf: &mut Buffer, inner: Rect, app: &App, theme: &Theme) {
     }
     let rect = Rect::new(inner.right() - width, inner.bottom() - 1, width, 1);
     // The wipe takes the first 60% of the transition; the text then fades in
-    // over the remainder. At the default 30 fps this is about 15 frames, so
+    // over the remainder. At the default 60 fps this is about 30 frames, so
     // the edge moves a couple of cells per frame instead of jumping.
     let wipe = (progress / 0.6).clamp(0.0, 1.0);
     let alpha = ((progress - 0.6) / 0.4).clamp(0.0, 1.0);

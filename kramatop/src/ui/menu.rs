@@ -12,7 +12,7 @@ use ratatui::widgets::{Block, Borders, Clear, Widget};
 
 use crate::app::App;
 use crate::fmt::SmallStr;
-use crate::layout::{GRAPH_STYLE_MENU, MENU_ENTRIES, Panel, PanelSet};
+use crate::layout::{FPS_MENU, GRAPH_STYLE_MENU, MENU_ENTRIES, Panel, PanelSet, REFRESH_MENU};
 use crate::theme::{Theme, blend};
 
 /// Fully-open menu size; the animation grows toward it.
@@ -21,7 +21,7 @@ const TARGET_WIDTH: u16 = 40;
 const TARGET_HEIGHT: u16 = MENU_ENTRIES as u16 + 5;
 
 /// Key hints, one per footer row so they fit the narrow box.
-const HINTS: &str = " up/down select  left/right mode  enter toggle";
+const HINTS: &str = " ↑↓ select  ←→ value  enter toggle";
 
 /// Marker for a panel row: filled when shown, empty when hidden.
 fn marker(panels: &PanelSet, index: usize) -> char {
@@ -39,6 +39,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, progress: f32) {
         app.panels(),
         app.menu_index(),
         app.interval(),
+        app.frame_rate(),
         &app.theme(),
         app.graph_style().name(),
     );
@@ -55,6 +56,7 @@ fn draw(
     panels: &PanelSet,
     selected: usize,
     interval: Duration,
+    fps: u32,
     theme: &Theme,
     graph_style: &str,
 ) {
@@ -115,6 +117,15 @@ fn draw(
         let mut row: SmallStr<48> = SmallStr::new();
         if index == GRAPH_STYLE_MENU {
             let _ = write!(row, " ● {}  Graph style: {graph_style} (G)", index + 1);
+        } else if index == REFRESH_MENU {
+            let _ = write!(
+                row,
+                " ● {}  Refresh: {}ms (-/+)",
+                index + 1,
+                interval.as_millis()
+            );
+        } else if index == FPS_MENU {
+            let _ = write!(row, " ● {}  FPS: {fps}", index + 1);
         } else if let Some(panel) = Panel::from_menu(index) {
             let mode = match panels.mode(panel) {
                 Some(crate::layout::Mode::Detail) => " · detail",
@@ -149,11 +160,12 @@ fn draw(
         inner.width as usize,
         Style::default().fg(faded(theme.muted)),
     );
-    let mut status: SmallStr<40> = SmallStr::new();
+    let mut status: SmallStr<48> = SmallStr::new();
     let _ = write!(
         status,
-        " -/+ {}ms · {} · g:{}",
+        " -/+ {}ms · {}fps · {} · g:{}",
         interval.as_millis(),
+        fps,
         theme.name,
         graph_style
     );
@@ -188,6 +200,7 @@ mod tests {
                     &PanelSet::default(),
                     0,
                     Duration::from_millis(500),
+                    60,
                     &THEMES[0],
                     "braille",
                 )
@@ -254,9 +267,11 @@ mod tests {
         assert!(text.contains("Process"));
         assert!(text.contains("RAM"));
         assert!(text.contains("Graph style: braille"));
-        assert!(text.contains("left/right mode"));
-        assert!(text.contains("up/down select"));
-        assert!(text.contains("500ms"));
+        assert!(text.contains("Refresh: 500ms"));
+        assert!(text.contains("FPS: 60"));
+        assert!(text.contains("select"));
+        assert!(text.contains("value"));
+        assert!(text.contains("60fps"));
         assert!(text.contains("Nord"));
         assert!(text.contains("g:braille"));
     }

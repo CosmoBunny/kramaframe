@@ -24,7 +24,7 @@ cargo build --release -p kramatop
 | `--interval MS` | Sampling/refresh interval in milliseconds. |
 | `--no-animation` | Disable panel animations (static rendering). |
 | `--theme N` | Select a color theme by index. |
-| `--fps N` | Maximum redraws per second (default 30; lower uses less CPU, 60 is available). |
+| `--fps N` | Maximum redraws per second (default 60; lower uses less CPU, up to 240). The menu can change it at runtime. |
 | `--profile` | Print per-section CPU timings (sample, render, flush, signature, animator, layout, bars, input) when the monitor exits. |
 | `--config PATH` | Config/session file (default `$XDG_CONFIG_HOME/kramatop/config.toml`). |
 | `--no-session` | Do not load or save the session layout. |
@@ -43,7 +43,7 @@ cargo build --release -p kramatop
 | `4` | Toggle the networking panel. |
 | `5` | Toggle the disk panel. |
 | `6` | Toggle the GPU panel. |
-| `-` / `+` | Slower / faster refresh interval. |
+| `-` / `+` | Slower / faster refresh interval; the menu also adjusts refresh and FPS. |
 | `h`, `?` | Toggle help. |
 | `t` | Cycle theme. |
 | `g` | Run the focused panel's action (the shortcut letter shown on its button). |
@@ -63,7 +63,7 @@ cargo build --release -p kramatop
 | `Space` | Mark or unmark the process under the cursor. |
 | `Shift+M` | Close the topmost overlay, like `Esc`. |
 | `q`, `Ctrl-C` | Quit. |
-| `↑`/`↓`, `←`/`→`, `Enter` | In the menu: select an entry, switch it between detail and graph, open/close it. |
+| `↑`/`↓`, `←`/`→`, `Enter` | In the menu: select an entry, switch a panel between detail and graph (or adjust refresh/FPS), open/close it. |
 
 Panels are arranged by a dynamic tiling tree: every split holds a ratio, so
 the visible panels always fill the terminal exactly, with no gaps or

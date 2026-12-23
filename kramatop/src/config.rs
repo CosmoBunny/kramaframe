@@ -72,8 +72,8 @@ impl Default for Config {
             animations: true,
             theme_index: 0,
             graph_style: GraphStyle::default(),
-            // 30 fps is smooth for a monitor and halves redraw cost.
-            frame_rate: 30,
+            // 60 fps keeps transitions smooth; the menu can lower it.
+            frame_rate: 60,
             profile: false,
         }
     }

@@ -38,6 +38,9 @@ const SLOW_FRAME: Duration = Duration::from_millis(50);
 /// Sampling intervals cycled with `-` / `+`, in milliseconds.
 pub const INTERVALS: [u64; 7] = [100, 200, 250, 500, 1000, 2000, 5000];
 
+/// Frame-rate steps offered by the menu.
+pub const FPS_STEPS: [u32; 7] = [15, 30, 60, 90, 120, 144, 240];
+
 /// Process rows sampled even when the panel is short, so sorting, search and
 /// the scrollbar have a real window beyond the visible rows.
 const PROCESS_SAMPLE_ROWS: usize = 64;
@@ -709,14 +712,19 @@ impl App {
     }
 
     /// Runs the menu's Enter action: toggle the selected panel, or cycle the
-    /// graph style on the last row.
+    /// graph style, refresh interval or frame rate on the last rows.
     fn apply_menu(&mut self, index: usize) {
-        if index == layout::GRAPH_STYLE_MENU {
-            self.config.graph_style = self.config.graph_style.next();
-            return;
-        }
-        if let Some(panel) = Panel::from_menu(index) {
-            self.toggle_panel(panel);
+        match index {
+            layout::GRAPH_STYLE_MENU => {
+                self.config.graph_style = self.config.graph_style.next();
+            }
+            layout::REFRESH_MENU => self.step_interval(true),
+            layout::FPS_MENU => self.step_fps(true),
+            _ => {
+                if let Some(panel) = Panel::from_menu(index) {
+                    self.toggle_panel(panel);
+                }
+            }
         }
     }
 
@@ -742,12 +750,24 @@ impl App {
         }
     }
 
-    /// Menu `←`/`→`: open the selected panel in detail/graph, or switch an
-    /// already visible panel to that mode. Process has no graph.
+    /// Menu `←`/`→`: open the selected panel in detail/graph, switch an
+    /// already visible panel to that mode, or adjust a numeric row. The graph
+    /// side is the "faster / higher" direction for refresh and FPS.
     fn set_menu_mode(&mut self, mode: Mode) {
-        if self.menu_index == layout::GRAPH_STYLE_MENU {
-            self.config.graph_style = self.config.graph_style.next();
-            return;
+        match self.menu_index {
+            layout::GRAPH_STYLE_MENU => {
+                self.config.graph_style = self.config.graph_style.next();
+                return;
+            }
+            layout::REFRESH_MENU => {
+                self.step_interval(mode == Mode::Graph);
+                return;
+            }
+            layout::FPS_MENU => {
+                self.step_fps(mode == Mode::Graph);
+                return;
+            }
+            _ => {}
         }
         let Some(panel) = Panel::from_menu(self.menu_index) else {
             return;
@@ -1100,6 +1120,26 @@ impl App {
             .retime_bars(self.config.interval.min(BAR_ANIMATION_MAX));
     }
 
+    /// Moves the frame-rate cap one step along [`FPS_STEPS`].
+    fn step_fps(&mut self, faster: bool) {
+        let current = self.config.frame_rate;
+        let position = FPS_STEPS
+            .iter()
+            .position(|&fps| fps == current)
+            .unwrap_or_else(|| {
+                FPS_STEPS
+                    .iter()
+                    .position(|&fps| fps >= current)
+                    .unwrap_or(FPS_STEPS.len() - 1)
+            });
+        let next = if faster {
+            (position + 1).min(FPS_STEPS.len() - 1)
+        } else {
+            position.saturating_sub(1)
+        };
+        self.config.frame_rate = FPS_STEPS[next];
+    }
+
     pub fn quit(&self) -> bool {
         self.quit
     }
@@ -1147,6 +1187,11 @@ impl App {
 
     pub fn interval(&self) -> Duration {
         self.config.interval
+    }
+
+    /// Current frame-rate cap.
+    pub fn frame_rate(&self) -> u32 {
+        self.config.frame_rate
     }
 
     /// Frame period implied by the `--fps` cap.
@@ -2100,6 +2145,19 @@ mod tests {
     }
 
     #[test]
+    fn frame_rate_defaults_to_sixty_and_steps_through_the_table() {
+        assert_eq!(Config::default().frame_rate, 60);
+        let (mut app, _) = make_app();
+        assert_eq!(app.frame_rate(), 60);
+        app.handle_key(KeyCode::Char('m'));
+        app.handle_key(KeyCode::Up); // FPS row
+        app.handle_key(KeyCode::Right);
+        assert_eq!(app.frame_rate(), 90);
+        app.handle_key(KeyCode::Left);
+        assert_eq!(app.frame_rate(), 60);
+    }
+
+    #[test]
     fn interval_keys_step_through_the_table() {
         let (mut app, _) = make_app();
         assert_eq!(app.interval(), Duration::from_millis(500));
@@ -2128,9 +2186,27 @@ mod tests {
         assert_eq!(app.menu_index(), 1);
         app.handle_key(KeyCode::Up);
         assert_eq!(app.menu_index(), 0);
-        // Wraps around to the graph-style entry.
+        // Wraps around to the FPS entry, which Enter and the arrows adjust.
         app.handle_key(KeyCode::Up);
-        assert_eq!(app.menu_index(), layout::MENU_ENTRIES - 1);
+        assert_eq!(app.menu_index(), layout::FPS_MENU);
+        let fps = app.frame_rate();
+        app.handle_key(KeyCode::Enter);
+        assert!(app.frame_rate() > fps, "Enter steps the frame rate up");
+        app.handle_key(KeyCode::Left);
+        assert_eq!(app.frame_rate(), fps, "left steps it back down");
+
+        // One row up is the refresh interval.
+        app.handle_key(KeyCode::Up);
+        assert_eq!(app.menu_index(), layout::REFRESH_MENU);
+        let interval = app.interval();
+        app.handle_key(KeyCode::Right);
+        assert!(app.interval() < interval, "right refreshes faster");
+        app.handle_key(KeyCode::Left);
+        assert_eq!(app.interval(), interval);
+
+        // One row up is the graph style.
+        app.handle_key(KeyCode::Up);
+        assert_eq!(app.menu_index(), layout::GRAPH_STYLE_MENU);
         let style = app.graph_style();
         app.handle_key(KeyCode::Enter);
         assert_ne!(
@@ -2140,7 +2216,9 @@ mod tests {
         );
 
         // A panel entry still toggles with Enter: row 0 is CPU.
-        app.handle_key(KeyCode::Down);
+        for _ in 0..3 {
+            app.handle_key(KeyCode::Down);
+        }
         assert_eq!(app.menu_index(), 0);
         app.handle_key(KeyCode::Enter);
         assert!(!app.panels().is_shown(Panel::Cpu));

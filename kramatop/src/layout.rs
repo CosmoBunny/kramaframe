@@ -24,11 +24,15 @@ pub enum Panel {
 
 pub const PANEL_COUNT: usize = 7;
 
-/// Entries listed in the menu: six panels plus the graph style row.
-pub const MENU_ENTRIES: usize = 7;
+/// Entries listed in the menu: six panels, graph style, refresh and FPS.
+pub const MENU_ENTRIES: usize = 9;
 
 /// Menu entry that cycles the history graph glyph style.
 pub const GRAPH_STYLE_MENU: usize = 6;
+
+/// Menu entries that adjust the refresh interval and the frame rate.
+pub const REFRESH_MENU: usize = 7;
+pub const FPS_MENU: usize = 8;
 
 /// Panels in menu and digit-key order: `1` CPU, `2` Process, `3` RAM,
 /// `4` Networking, `5` Disk, `6` GPU.
