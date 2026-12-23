@@ -1,7 +1,6 @@
 //! Application state: the latest metrics snapshot, panel composition and the
 //! animation timelines.
 
-use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{
@@ -141,7 +140,8 @@ pub struct App {
     search_cursor: usize,
     search_open: bool,
     process_cursor: usize,
-    process_marks: BTreeSet<u32>,
+    /// Marked PIDs in the order they were selected.
+    process_marks: Vec<u32>,
     /// PID the process monitor is following.
     monitor_pid: Option<u32>,
     /// Mount selected in the disk panel.
@@ -217,7 +217,7 @@ impl App {
             search_cursor: 0,
             search_open: false,
             process_cursor: 0,
-            process_marks: BTreeSet::new(),
+            process_marks: Vec::new(),
             monitor_pid: None,
             disk_selected: 0,
             quit: false,
@@ -654,7 +654,11 @@ impl App {
             {
                 self.move_process_cursor(1);
             }
-            KeyCode::Char(' ') if !self.menu_open && !self.show_help && self.process_focused() => {
+            KeyCode::Char(' ')
+                if !self.menu_open
+                    && !self.show_help
+                    && (self.process_focused() || self.focused == Panel::Monitor) =>
+            {
                 self.toggle_process_mark();
             }
 
@@ -1360,8 +1364,8 @@ impl App {
         self.process_cursor
     }
 
-    /// PIDs marked with `Space`.
-    pub fn process_marks(&self) -> &BTreeSet<u32> {
+    /// PIDs marked with `Space`, in selection order.
+    pub fn process_marks(&self) -> &[u32] {
         &self.process_marks
     }
 
@@ -1432,10 +1436,13 @@ impl App {
             .visible_processes()
             .get(self.process_cursor)
             .map(|process| process.pid);
-        if let Some(pid) = pid
-            && !self.process_marks.remove(&pid)
-        {
-            self.process_marks.insert(pid);
+        if let Some(pid) = pid {
+            if let Some(position) = self.process_marks.iter().position(|marked| *marked == pid) {
+                self.process_marks.remove(position);
+            } else {
+                self.process_marks.push(pid);
+            }
+            self.sync_monitor_target();
         }
     }
 
@@ -1477,13 +1484,33 @@ impl App {
         self.visible_processes().get(self.process_cursor).copied()
     }
 
+    /// Up to four processes the monitor charts: the marked rows in selection
+    /// order, or the cursor row when nothing is marked.
+    pub fn monitor_processes(&self) -> Vec<&ProcessInfo> {
+        let mut out: Vec<&ProcessInfo> = Vec::new();
+        for pid in &self.process_marks {
+            if let Some(process) = self.snapshot.processes.iter().find(|p| p.pid == *pid) {
+                out.push(process);
+                if out.len() == 4 {
+                    break;
+                }
+            }
+        }
+        if out.is_empty()
+            && let Some(process) = self.selected_process()
+        {
+            out.push(process);
+        }
+        out
+    }
+
     /// Keeps the monitor pointed at the selected row, resetting its history
     /// when the selection changes.
     fn sync_monitor_target(&mut self) {
         if !self.monitor_open() {
             return;
         }
-        let pid = self.selected_process().map(|process| process.pid);
+        let pid = self.monitor_processes().first().map(|process| process.pid);
         if pid != self.monitor_pid {
             self.monitor_pid = pid;
             self.history.reset_process();
@@ -1514,7 +1541,7 @@ impl App {
             self.hide_monitor();
             return;
         }
-        let Some(pid) = self.selected_process().map(|process| process.pid) else {
+        let Some(pid) = self.monitor_processes().first().map(|process| process.pid) else {
             return;
         };
         self.panels.set(Panel::Monitor, Mode::Detail);
@@ -1945,6 +1972,7 @@ mod tests {
                     cpu: i as f32 / 10.0,
                     memory: 1_000 * u64::from(i + 1),
                     state: 'S',
+                    threads: 2 + i,
                     activity: [0; 5],
                 })
                 .collect(),

@@ -349,6 +349,7 @@ mod tests {
             cpu,
             memory,
             state,
+            threads: 1,
             activity: [0, 1, 2, 3, 4],
         }
     }

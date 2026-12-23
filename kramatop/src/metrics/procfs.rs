@@ -113,6 +113,8 @@ struct ProcessStat {
     cpu: f32,
     /// Resident bytes, read only for rows that can be displayed.
     memory: u64,
+    /// Threads reported by field 20 of `/proc/<pid>/stat`.
+    threads: u32,
 }
 
 /// Samples Linux system metrics from `/proc` and `/sys`.
@@ -338,6 +340,7 @@ impl Procfs {
                 cpu: stat.cpu,
                 memory: stat.memory,
                 state: stat.state,
+                threads: stat.threads,
                 activity: self
                     .activity
                     .get(&stat.pid)
@@ -712,6 +715,8 @@ fn parse_process_stat(line: &str) -> Option<ProcessStat> {
     let state = rest.next()?.chars().next()?;
     let utime: u64 = rest.nth(10)?.parse().ok()?;
     let stime: u64 = rest.next()?.parse().ok()?;
+    // Fields 16..=19 come next; field 20 is the thread count.
+    let threads: u32 = rest.nth(4)?.parse().ok()?;
 
     Some(ProcessStat {
         pid,
@@ -720,6 +725,7 @@ fn parse_process_stat(line: &str) -> Option<ProcessStat> {
         jiffies: utime.saturating_add(stime),
         cpu: 0.0,
         memory: 0,
+        threads,
     })
 }
 
@@ -954,12 +960,13 @@ Cached:          150 kB
 
     #[test]
     fn process_stat_handles_parens_and_spaces_in_comm() {
-        let line = "4242 (my (weird) proc) S 1 4242 4242 0 -1 4194560 100 0 0 0 12 34";
+        let line = "4242 (my (weird) proc) S 1 4242 4242 0 -1 4194560 100 0 0 0 12 34 0 0 20 0 7";
         let stat = parse_process_stat(line).unwrap();
         assert_eq!(stat.pid, 4242);
         assert_eq!(stat.comm, "my (weird) proc");
         assert_eq!(stat.state, 'S');
         assert_eq!(stat.jiffies, 46);
+        assert_eq!(stat.threads, 7);
     }
 
     #[test]

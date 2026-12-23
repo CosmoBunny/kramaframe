@@ -108,12 +108,16 @@ no extra column; `↑`/`↓`, `j`/`k` and the mouse wheel scroll the window. `Sh
 overlays, and the palette gained `text` and `surface` roles for primary text
 and raised neutral backgrounds.
 
-`Enter` on a selected process opens a separate monitor panel. It follows the
-cursor as the table is navigated (the monitor panel also accepts `↑`/`↓`) and
-draws a mirrored graph in the CPU style: CPU usage grows upward from the
-midline and resident memory hangs downward, with the current
-`CPU …%  RAM …` values underneath. `Esc`, `Enter` again, or the panel's `[X]`
-closes it; hiding the process panel closes it too.
+`Enter` on the process table opens a separate monitor panel. It charts up to
+four processes: the rows marked with `Space`, in selection order, or the
+cursor row when nothing is marked. The pie container is a stacked strip with
+one glyph per rank (`█`, `%`, `&`, `*`) over a legend whose names use the same
+rank colors. Beside it, a compact table lists each process's name, PID, CPU,
+memory and thread count. When the panel is tall enough, a mirrored CPU-style
+graph of the first selection fills the rest (CPU grows upward from the
+midline, resident memory hangs downward). `↑`/`↓` still move the process
+selection while the monitor has focus. `Esc`, `Enter` again, or the panel's
+`[X]` closes it; hiding the process panel closes it too.
 
 The CPU panel is graph-only (there is no CPU detail panel); its graph carries
 a small thread box on its right, vertically
