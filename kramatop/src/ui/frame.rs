@@ -9,12 +9,22 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 
 use crate::theme::Theme;
 
 /// Width of the `[X]` close button.
 const CLOSE_WIDTH: u16 = 3;
+
+/// Border colour shared by the frame and any dividers or joins that tee into
+/// it, so focus highlights the whole outline uniformly.
+pub fn border_color(theme: &Theme, focused: bool, focus: f32) -> Color {
+    if focused || focus > 0.01 {
+        theme.accent
+    } else {
+        theme.dim
+    }
+}
 
 /// Title marker frames: the focus bar fills while focused and drains while
 /// another panel takes focus.
@@ -62,7 +72,7 @@ pub fn render_full(
 
     // Highlight stays on until the closing animation has drained.
     let highlighted = focused || focus > 0.01;
-    let border_color = if highlighted { theme.accent } else { theme.dim };
+    let border_color = border_color(theme, focused, focus);
     let border = Style::default().fg(border_color);
 
     let right = rect.right();

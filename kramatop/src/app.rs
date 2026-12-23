@@ -1122,6 +1122,7 @@ impl App {
         self.config.interval = Duration::from_millis(INTERVALS[next]);
         self.animator
             .retime_bars(self.config.interval.min(BAR_ANIMATION_MAX));
+        self.session_dirty = true;
     }
 
     /// Moves the frame-rate cap one step along [`FPS_STEPS`].
@@ -1142,6 +1143,7 @@ impl App {
             position.saturating_sub(1)
         };
         self.config.frame_rate = FPS_STEPS[next];
+        self.session_dirty = true;
     }
 
     pub fn quit(&self) -> bool {
@@ -1268,6 +1270,8 @@ impl App {
             tiling: self.tiling.clone(),
             focused: self.focused,
             graph_style: self.config.graph_style,
+            interval_ms: self.config.interval.as_millis() as u64,
+            frame_rate: self.config.frame_rate,
         }
     }
 
@@ -1275,6 +1279,10 @@ impl App {
     pub fn restore_session(&mut self, session: Session) {
         self.panels = session.panels;
         self.config.graph_style = session.graph_style;
+        self.config.interval = Duration::from_millis(session.interval_ms.max(50));
+        self.animator
+            .retime_bars(self.config.interval.min(BAR_ANIMATION_MAX));
+        self.config.frame_rate = session.frame_rate.clamp(1, 240);
         self.tiling = if session.tiling.matches(&self.panels) {
             session.tiling
         } else {
@@ -3136,6 +3144,7 @@ mod tests {
         app.handle_key_event(key(KeyCode::Right, KeyModifiers::SHIFT));
         app.handle_key(KeyCode::Char('6')); // show GPU
         app.handle_key(KeyCode::Char('G')); // non-default graph style
+        app.handle_key(KeyCode::Char('+')); // faster refresh interval
         settle(&mut app);
 
         let session = app.session();
@@ -3144,6 +3153,9 @@ mod tests {
         assert_eq!(decoded.panels, session.panels);
         assert_eq!(decoded.focused, session.focused);
         assert_eq!(decoded.graph_style, session.graph_style);
+        assert_eq!(decoded.interval_ms, session.interval_ms);
+        assert_eq!(decoded.interval_ms, 250, "non-default refresh survives");
+        assert_eq!(decoded.frame_rate, session.frame_rate);
         assert_eq!(
             decoded.tiling.rects(Rect::new(0, 0, 120, 40)),
             session.tiling.rects(Rect::new(0, 0, 120, 40))
@@ -3158,6 +3170,8 @@ mod tests {
         }
         assert_eq!(restored.focused_panel(), app.focused_panel());
         assert_eq!(restored.graph_style(), app.graph_style());
+        assert_eq!(restored.interval(), app.interval());
+        assert_eq!(restored.frame_rate(), app.frame_rate());
     }
 
     #[test]

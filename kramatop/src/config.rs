@@ -86,6 +86,8 @@ pub struct Session {
     pub tiling: Tiling,
     pub focused: Panel,
     pub graph_style: GraphStyle,
+    pub interval_ms: u64,
+    pub frame_rate: u32,
 }
 
 impl Session {
@@ -102,11 +104,15 @@ impl Session {
              layout = \"{}\"\n\
              panels = \"{}\"\n\
              focus = \"{}\"\n\
-             graph_style = \"{}\"\n",
+             graph_style = \"{}\"\n\
+             interval_ms = \"{}\"\n\
+             frame_rate = \"{}\"\n",
             self.tiling.encode(),
             panels.join(","),
             self.focused.name(),
-            self.graph_style.name()
+            self.graph_style.name(),
+            self.interval_ms,
+            self.frame_rate
         )
     }
 
@@ -117,6 +123,8 @@ impl Session {
         let mut panels = None;
         let mut focus = None;
         let mut graph_style = None;
+        let mut interval_ms = None;
+        let mut frame_rate = None;
         for line in text.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -131,6 +139,8 @@ impl Session {
                 "panels" => panels = decode_panels(value),
                 "focus" => focus = Panel::parse(value),
                 "graph_style" => graph_style = GraphStyle::parse(value),
+                "interval_ms" => interval_ms = value.parse::<u64>().ok(),
+                "frame_rate" => frame_rate = value.parse::<u32>().ok(),
                 _ => {}
             }
         }
@@ -141,11 +151,16 @@ impl Session {
         let focused = focus
             .filter(|panel| panels.is_shown(*panel))
             .or_else(|| panels.entries().first().map(|(panel, _)| *panel))?;
+        let defaults = Config::default();
         Some(Self {
             panels,
             tiling,
             focused,
             graph_style: graph_style.unwrap_or_default(),
+            interval_ms: interval_ms
+                .unwrap_or(defaults.interval.as_millis() as u64)
+                .max(50),
+            frame_rate: frame_rate.unwrap_or(defaults.frame_rate).clamp(1, 240),
         })
     }
 }

@@ -20,7 +20,7 @@ use crate::metrics::ProcessInfo;
 use crate::theme::Theme;
 use crate::ui::frame;
 use crate::ui::graph;
-use crate::ui::graphs::{halves, line_from};
+use crate::ui::graphs::{cell_columns, halves, line_from};
 use crate::ui::memory::human_bytes_compact;
 
 /// Width of one share ring.
@@ -157,36 +157,28 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         return;
     }
     let colors = selection_colors(&processes, theme);
+    let border = frame::border_color(
+        theme,
+        app.focused_panel() == Panel::Monitor,
+        app.focus_progress(Panel::Monitor),
+    );
     let buf = f.buffer_mut();
 
-    // Two rings share one row; a single selection has no rings. Cards win
-    // when short: only spend rows on the rings when a full graph row still
-    // fits below them.
+    // Two rings share one row with equal gaps around and between them; a
+    // single selection has no rings. Cards win when short: only spend rows on
+    // the rings when a full graph row still fits below them.
     let multi = processes.len() >= 2;
     let ring_height = if multi && inner.height >= RING_HEIGHT + 1 + MIN_ROW_HEIGHT {
         RING_HEIGHT
     } else {
         0
     };
-    if ring_height >= 4 {
-        let gap = 1u16;
-        let left = (inner.width.saturating_sub(gap)) / 2;
-        let right = inner.width - gap - left;
-        draw_ring(
-            buf,
-            Rect::new(inner.x, inner.y, left, ring_height),
-            &processes,
-            &colors,
-            RingMetric::Cpu,
-        );
-        draw_ring(
-            buf,
-            Rect::new(inner.x + left + gap, inner.y, right, ring_height),
-            &processes,
-            &colors,
-            RingMetric::Ram,
-        );
-        draw_divider(buf, inner, inner.y + ring_height, theme);
+    if ring_height >= 4
+        && let Some((cpu, ram)) = ring_rects(Rect::new(inner.x, inner.y, inner.width, ring_height))
+    {
+        draw_ring(buf, cpu, &processes, &colors, RingMetric::Cpu);
+        draw_ring(buf, ram, &processes, &colors, RingMetric::Ram);
+        draw_divider(buf, inner, inner.y + ring_height, border);
     }
 
     let graph_y = if ring_height >= 4 {
@@ -200,8 +192,32 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         ..inner
     };
     if graph_area.height >= MIN_ROW_HEIGHT {
-        draw_rows(buf, graph_area, app, &processes, &colors, theme);
+        draw_rows(buf, graph_area, app, &processes, &colors, theme, border);
     }
+}
+
+/// Places the CPU and RAM rings with three equal gaps: left, between, right.
+fn ring_rects(area: Rect) -> Option<(Rect, Rect)> {
+    if area.width < 12 || area.height < 4 {
+        return None;
+    }
+    let ring_w = RING_WIDTH
+        .min((area.width.saturating_sub(3)) / 2)
+        .min(area.width / 2);
+    if ring_w < 6 {
+        return None;
+    }
+    let extra = area.width.saturating_sub(ring_w * 2);
+    let base = extra / 3;
+    let rem = extra % 3;
+    let left_gap = base + u16::from(rem >= 1);
+    let mid_gap = base + u16::from(rem >= 2);
+    let x1 = area.x + left_gap;
+    let x2 = x1 + ring_w + mid_gap;
+    Some((
+        Rect::new(x1, area.y, ring_w, area.height),
+        Rect::new(x2, area.y, ring_w, area.height),
+    ))
 }
 
 /// Draws one share ring: the ring itself is the region, split clockwise by
@@ -317,8 +333,8 @@ fn ring_key(cell: (u16, u16), cx: f32, cy: f32) -> (f32, f32) {
 }
 
 /// Horizontal divider teeing into the panel's own left and right borders.
-fn draw_divider(buf: &mut Buffer, area: Rect, y: u16, theme: &Theme) {
-    let style = Style::default().fg(theme.dim);
+fn draw_divider(buf: &mut Buffer, area: Rect, y: u16, border: Color) {
+    let style = Style::default().fg(border);
     put(buf, area.x.saturating_sub(1), y, "├", style);
     for x in area.x..area.right() {
         put(buf, x, y, "─", style);
@@ -328,6 +344,7 @@ fn draw_divider(buf: &mut Buffer, area: Rect, y: u16, theme: &Theme) {
 
 /// Consecutive graph rows, one per process, separated by shared dividers
 /// that tee into the panel border (no extra box inside the panel).
+#[allow(clippy::too_many_arguments)]
 fn draw_rows(
     buf: &mut Buffer,
     area: Rect,
@@ -335,6 +352,7 @@ fn draw_rows(
     processes: &[&ProcessInfo],
     colors: &[Color],
     theme: &Theme,
+    border: Color,
 ) {
     if area.width < 8 || area.height < MIN_ROW_HEIGHT {
         return;
@@ -358,10 +376,10 @@ fn draw_rows(
             break;
         }
         let row = Rect::new(area.x, y, area.width, height as u16);
-        draw_graph_row(buf, row, app, process, colors[index], theme);
+        draw_graph_row(buf, row, app, process, colors[index], theme, border);
         y += height as u16;
         if index + 1 < rows {
-            draw_divider(buf, area, y, theme);
+            draw_divider(buf, area, y, border);
             y += 1;
         }
     }
@@ -383,6 +401,7 @@ fn draw_rows(
 
 /// One graph row: CPU/RAM plot on the left and an attached sidebar on the
 /// right. The sidebar shares the outer right border via `┤` tees.
+#[allow(clippy::too_many_arguments)]
 fn draw_graph_row(
     buf: &mut Buffer,
     area: Rect,
@@ -390,6 +409,7 @@ fn draw_graph_row(
     process: &ProcessInfo,
     color: Color,
     theme: &Theme,
+    border: Color,
 ) {
     if area.width < 10 || area.height == 0 {
         return;
@@ -411,7 +431,7 @@ fn draw_graph_row(
         crate::config::GraphStyle::Eighths,
         theme,
     );
-    draw_sidebar(buf, sidebar_x, area, process, track, color, theme);
+    draw_sidebar(buf, sidebar_x, area, process, track, color, theme, border);
 }
 
 /// Mirrored CPU/RAM history for one process.
@@ -439,7 +459,7 @@ fn draw_process_graph(
     let cpu_max = cpu_range.max(0.01);
     let ram_max = ram_range.max(1.0);
 
-    let cpu_columns = stretched_columns(cpu, top.width as usize);
+    let cpu_columns = cell_columns(cpu, top, style);
     graph::render_ranged(
         buf,
         top,
@@ -450,7 +470,7 @@ fn draw_process_graph(
         false,
     );
     if bottom.height > 0 {
-        let ram_columns = stretched_columns(ram, bottom.width as usize);
+        let ram_columns = cell_columns(ram, bottom, style);
         graph::render_ranged(
             buf,
             bottom,
@@ -463,27 +483,9 @@ fn draw_process_graph(
     }
 }
 
-/// Samples mapped across the whole width instead of left-padded with zeros,
-/// so a young history fills the row rather than looking like a small box.
-fn stretched_columns(series: &Series, width: usize) -> Vec<f32> {
-    let mut out = vec![0.0; width];
-    if width == 0 || series.len() == 0 {
-        return out;
-    }
-    for (index, slot) in out.iter_mut().enumerate() {
-        let t = if width <= 1 {
-            1.0
-        } else {
-            index as f32 / (width - 1) as f32
-        };
-        let sample = (t * (series.len() - 1) as f32).round() as usize;
-        *slot = series.get(sample).unwrap_or(0.0);
-    }
-    out
-}
-
 /// Sidebar attached to the right border: name on top, fields in the middle,
 /// PID on the bottom.
+#[allow(clippy::too_many_arguments)]
 fn draw_sidebar(
     buf: &mut Buffer,
     x: u16,
@@ -492,13 +494,14 @@ fn draw_sidebar(
     track: Option<&ProcessTrack>,
     color: Color,
     theme: &Theme,
+    border_color: Color,
 ) {
     let right = area.right();
     let bottom = area.bottom() - 1;
     if x >= right || area.height < 2 {
         return;
     }
-    let border = Style::default().fg(theme.dim);
+    let border = Style::default().fg(border_color);
 
     // Top and bottom joins into the outer right border.
     put(buf, x, area.y, "┌", border);
@@ -751,6 +754,21 @@ mod tests {
             first[0], first[1],
             "distinct selections get distinct colors"
         );
+    }
+
+    #[test]
+    fn rings_are_spaced_evenly() {
+        let (cpu, ram) = ring_rects(Rect::new(0, 0, 56, RING_HEIGHT)).expect("two rings fit");
+        assert_eq!(cpu.width, RING_WIDTH);
+        assert_eq!(ram.width, RING_WIDTH);
+        let left = cpu.x;
+        let middle = ram.x - cpu.right();
+        let right = 56 - ram.right();
+        let gaps = [left, middle, right];
+        let min = *gaps.iter().min().unwrap();
+        let max = *gaps.iter().max().unwrap();
+        assert!(middle > 0, "rings must not touch");
+        assert!(max - min <= 1, "gaps differ by at most one cell: {gaps:?}");
     }
 
     #[test]
