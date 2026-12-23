@@ -34,26 +34,51 @@ fn pie_visible(count: usize) -> bool {
     count >= 2
 }
 
-/// A process keeps its color when the selection order changes: the palette
-/// slot comes from a hash of its name and PID, with collisions moved on.
-fn selection_colors(processes: &[&ProcessInfo], theme: &Theme) -> Vec<Color> {
-    let palette = [theme.accent, theme.secondary, theme.text, theme.muted];
+/// A process keeps its color when the selection order changes: the hue comes
+/// from a hash of its name and PID, and collisions rotate to a free hue.
+fn selection_colors(processes: &[&ProcessInfo], _theme: &Theme) -> Vec<Color> {
     let mut colors: Vec<Color> = Vec::with_capacity(processes.len());
     for process in processes {
-        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-        for byte in process.name.bytes() {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        let mut shift = 0u32;
+        let mut color = process_color(process, shift);
+        while colors.contains(&color) {
+            shift += 1;
+            color = process_color(process, shift);
         }
-        hash ^= u64::from(process.pid);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        let mut slot = hash as usize % palette.len();
-        while colors.contains(&palette[slot]) {
-            slot = (slot + 1) % palette.len();
-        }
-        colors.push(palette[slot]);
+        colors.push(color);
     }
     colors
+}
+
+/// Saturated RGB color for a process, stable across runs.
+fn process_color(process: &ProcessInfo, shift: u32) -> Color {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in process.name.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash ^= u64::from(process.pid);
+    hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    let hue = (hash.wrapping_add(u64::from(shift) * 53) % 360) as f32;
+    hsv(hue, 0.55, 0.92)
+}
+
+/// HSV to RGB with hue in degrees.
+fn hsv(hue: f32, saturation: f32, value: f32) -> Color {
+    let hue = hue.rem_euclid(360.0) / 60.0;
+    let chroma = value * saturation;
+    let x = chroma * (1.0 - (hue % 2.0 - 1.0).abs());
+    let (r, g, b) = match hue as u32 {
+        0 => (chroma, x, 0.0),
+        1 => (x, chroma, 0.0),
+        2 => (0.0, chroma, x),
+        3 => (0.0, x, chroma),
+        4 => (x, 0.0, chroma),
+        _ => (chroma, 0.0, x),
+    };
+    let m = value - chroma;
+    let to = |v: f32| ((v + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    Color::Rgb(to(r), to(g), to(b))
 }
 
 /// Splits `width` cells across `weights` proportionally using the largest
@@ -211,7 +236,6 @@ fn draw_pie(
         return;
     }
     let body = Style::default().fg(theme.text);
-    let free = Style::default().bg(theme.surface);
     let count = processes.len().min(4).min(width as usize);
 
     // Pure relative fill: CPU share across the strip, no reserved cells.
@@ -238,18 +262,15 @@ fn draw_pie(
 
     for y in 1..height {
         for x in 0..width {
-            let (symbol, style) = if y == height - 1 {
-                if x < 10 { ("█", body) } else { (" ", free) }
-            } else if x < 2 {
-                ("█", body)
-            } else if x >= width.saturating_sub(2) {
-                (" ", free)
-            } else {
-                (" ", Style::default())
-            };
+            let border = y == height - 1 || x < 2 || x >= width.saturating_sub(2);
             let cell = &mut buf[(area.x + x, area.y + y)];
-            cell.set_symbol(symbol);
-            cell.set_style(style);
+            if border {
+                cell.set_symbol("█");
+                cell.set_style(body);
+            } else {
+                cell.set_symbol(" ");
+                cell.set_style(Style::default());
+            }
         }
     }
 
@@ -258,8 +279,8 @@ fn draw_pie(
         if y >= area.y + height.saturating_sub(1) {
             break;
         }
-        let x = area.x + 5;
-        let room = width.saturating_sub(7) as usize;
+        let x = area.x + 4;
+        let room = width.saturating_sub(6) as usize;
         if room == 0 {
             continue;
         }
