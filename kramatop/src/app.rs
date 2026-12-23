@@ -17,7 +17,7 @@ use crate::layout::{self, Dir, Edges, Mode, PANEL_COUNT, Panel, PanelSet, Tiling
 use crate::metrics::{Metrics, ProcessInfo, SystemSnapshot};
 use crate::profile::{Profile, Section};
 use crate::theme::Theme;
-use crate::ui::{bar, cpu, frame, memory};
+use crate::ui::{bar, cpu, frame, memory, monitor};
 
 /// Smallest sibling area, as a share of the larger one, that `Alt+O` will
 /// rotate: below this the split is too lopsided to transpose.
@@ -139,6 +139,9 @@ pub struct App {
     search_open: bool,
     process_cursor: usize,
     process_marks: BTreeSet<u32>,
+    /// Whether the selected-process monitor overlay is open, and its PID.
+    monitor_open: bool,
+    monitor_pid: Option<u32>,
     /// Mount selected in the disk panel.
     disk_selected: usize,
     quit: bool,
@@ -213,6 +216,8 @@ impl App {
             search_open: false,
             process_cursor: 0,
             process_marks: BTreeSet::new(),
+            monitor_open: false,
+            monitor_pid: None,
             disk_selected: 0,
             quit: false,
             since_sample: Duration::ZERO,
@@ -296,6 +301,7 @@ impl App {
             }
             self.update_display();
             self.clamp_process_cursor();
+            self.push_monitor_sample();
             self.finish_timer(Section::Sample, start);
         }
     }
@@ -405,6 +411,9 @@ impl App {
         }
         if self.search_open && panel != Panel::Process {
             self.close_search(true);
+        }
+        if self.monitor_open && panel != Panel::Process {
+            self.close_monitor();
         }
         self.animator.toggle_focus(self.focused, false);
         self.animator.toggle_focus(panel, true);
@@ -656,7 +665,9 @@ impl App {
             }
 
             KeyCode::Esc => {
-                if self.menu_open {
+                if self.monitor_open {
+                    self.close_monitor();
+                } else if self.menu_open {
                     self.menu_open = false;
                     self.animator.toggle_menu(false);
                 } else if self.show_help {
@@ -681,6 +692,11 @@ impl App {
             KeyCode::Enter if self.menu_open => {
                 let index = self.menu_index;
                 self.apply_menu(index);
+            }
+            KeyCode::Enter
+                if !self.show_help && self.focused == Panel::Process && !self.menu_open =>
+            {
+                self.toggle_monitor();
             }
             KeyCode::Enter if !self.show_help && self.focused != Panel::Process => {
                 let panel = self.focused;
@@ -769,6 +785,9 @@ impl App {
         }
         if !self.panels.is_shown(Panel::Process) && self.search_open {
             self.close_search(true);
+        }
+        if !self.panels.is_shown(Panel::Process) {
+            self.close_monitor();
         }
     }
 
@@ -899,6 +918,19 @@ impl App {
         }
         if self.menu_open || self.show_help {
             return;
+        }
+        if self.monitor_open {
+            let rect = monitor::overlay_rect(self.rects[Panel::Process.index()]);
+            if contains(rect, mouse.column, mouse.row) {
+                if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+                    && frame::close_rect(rect)
+                        .is_some_and(|close| contains(close, mouse.column, mouse.row))
+                {
+                    self.close_monitor();
+                }
+                // The overlay swallows clicks on the table underneath.
+                return;
+            }
         }
         if !self.search_open
             && self.panels.is_shown(Panel::Process)
@@ -1343,6 +1375,7 @@ impl App {
             self.process_desc = key.default_desc();
         }
         self.process_cursor = 0;
+        self.sync_monitor_target();
     }
 
     /// Moves the process cursor by `delta`, clamped to the visible rows.
@@ -1354,6 +1387,7 @@ impl App {
         }
         let last = (len - 1) as isize;
         self.process_cursor = (self.process_cursor as isize + delta).clamp(0, last) as usize;
+        self.sync_monitor_target();
     }
 
     /// Marks or unmarks the process under the cursor.
@@ -1399,6 +1433,93 @@ impl App {
         } else {
             self.process_cursor.min(len - 1)
         };
+        self.sync_monitor_target();
+    }
+
+    /// Process under the table cursor.
+    pub fn selected_process(&self) -> Option<&ProcessInfo> {
+        self.visible_processes().get(self.process_cursor).copied()
+    }
+
+    /// Keeps the monitor pointed at the selected row, resetting its history
+    /// when the selection changes.
+    fn sync_monitor_target(&mut self) {
+        if !self.monitor_open {
+            return;
+        }
+        let pid = self.selected_process().map(|process| process.pid);
+        if pid != self.monitor_pid {
+            self.monitor_pid = pid;
+            self.history.reset_process();
+            // Seed the fresh series with the current sample so the graph is
+            // not empty until the next metrics tick.
+            self.push_monitor_sample();
+        }
+    }
+
+    /// Whether the selected-process monitor is open.
+    pub fn monitor_open(&self) -> bool {
+        self.monitor_open
+    }
+
+    /// Process the monitor is showing, looked up by PID so it keeps working
+    /// after the table re-sorts.
+    pub fn monitored_process(&self) -> Option<&ProcessInfo> {
+        let pid = self.monitor_pid?;
+        self.snapshot
+            .processes
+            .iter()
+            .find(|process| process.pid == pid)
+    }
+
+    /// Opens or closes the monitor for the selected process.
+    fn toggle_monitor(&mut self) {
+        if self.monitor_open {
+            self.close_monitor();
+            return;
+        }
+        if !self.process_focused() {
+            return;
+        }
+        let Some(pid) = self.selected_process().map(|process| process.pid) else {
+            return;
+        };
+        self.monitor_open = true;
+        self.monitor_pid = Some(pid);
+        self.history.reset_process();
+        self.push_monitor_sample();
+    }
+
+    /// Closes the monitor and drops its history.
+    fn close_monitor(&mut self) {
+        if !self.monitor_open {
+            return;
+        }
+        self.monitor_open = false;
+        self.monitor_pid = None;
+        self.history.reset_process();
+    }
+
+    /// Pushes the monitored process's current CPU and memory into history.
+    fn push_monitor_sample(&mut self) {
+        if !self.monitor_open {
+            return;
+        }
+        let now = self.elapsed.as_millis() as u64;
+        let sample = self.monitor_pid.and_then(|pid| {
+            self.snapshot
+                .processes
+                .iter()
+                .find(|process| process.pid == pid)
+                .map(|process| (pid, process.cpu, process.memory))
+        });
+        match sample {
+            Some((pid, cpu, memory)) => {
+                self.history
+                    .track_process(Some(pid), cpu / 100.0, memory, now)
+            }
+            None => self.history.track_process(None, 0.0, 0, now),
+        }
     }
 
     fn open_search(&mut self) {
@@ -1572,6 +1693,8 @@ impl App {
         }
         hash.u32(u32::from(self.search_open));
         hash.u32(quantize_unit(self.animator.search()));
+        hash.u32(u32::from(self.monitor_open));
+        hash.u32(self.monitor_pid.unwrap_or(0));
         hash.u64(self.theme_index as u64);
         hash.u32(u32::from(self.show_help));
         hash.u32(quantize_unit(self.animator.help()));
@@ -1905,6 +2028,47 @@ mod tests {
             app.tick(Duration::from_millis(16));
         }
         assert!(!app.is_animating(), "focus transition finished");
+    }
+
+    #[test]
+    fn monitor_follows_the_process_cursor_and_closes_on_esc() {
+        let (mut app, _) = make_app();
+        assert_eq!(app.focused_panel(), Panel::Process);
+        app.handle_key(KeyCode::Enter);
+        assert!(app.monitor_open());
+        assert_eq!(
+            app.monitored_process().map(|process| process.pid),
+            Some(102)
+        );
+
+        // Moving the cursor retargets the monitor and resets its history.
+        app.handle_key(KeyCode::Down);
+        assert_eq!(
+            app.monitored_process().map(|process| process.pid),
+            Some(101)
+        );
+        assert_eq!(app.history().proc_cpu.len(), 1, "reset then reseeded");
+
+        // Esc closes the monitor first, not the menu.
+        app.handle_key(KeyCode::Esc);
+        assert!(!app.monitor_open());
+        assert!(!app.menu_open());
+
+        // Enter toggles it shut too.
+        app.handle_key(KeyCode::Enter);
+        assert!(app.monitor_open());
+        app.handle_key(KeyCode::Enter);
+        assert!(!app.monitor_open());
+    }
+
+    #[test]
+    fn hiding_the_process_panel_closes_the_monitor() {
+        let (mut app, _) = make_app();
+        app.handle_key(KeyCode::Enter);
+        assert!(app.monitor_open());
+        app.handle_key(KeyCode::Char('2'));
+        assert!(!app.panels().is_shown(Panel::Process));
+        assert!(!app.monitor_open());
     }
 
     #[test]

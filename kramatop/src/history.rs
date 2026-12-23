@@ -263,6 +263,11 @@ pub struct History {
     pub disk_write: Series,
     /// Used fraction of the mount selected in the disk panel.
     pub disk_used: Series,
+    /// CPU and resident memory of the process selected in the monitor.
+    pub proc_cpu: Series,
+    pub proc_ram: Series,
+    /// PID whose samples `proc_cpu` / `proc_ram` hold.
+    proc_pid: Option<u32>,
     /// Total memory, needed to turn the cached ratio into a gibibyte range.
     ram_total: u64,
     // Axis ranges are recomputed once per push, never per frame.
@@ -275,6 +280,8 @@ pub struct History {
     range_gpu: Range,
     range_disk_io: Range,
     range_disk_used: Range,
+    range_proc_cpu: Range,
+    range_proc_ram: Range,
     /// Incremented on every push, so the renderer can tell when the graphs
     /// have new data even if the quantized snapshot values did not change.
     generation: u64,
@@ -303,6 +310,9 @@ impl History {
             disk_read: Series::default(),
             disk_write: Series::default(),
             disk_used: Series::default(),
+            proc_cpu: Series::default(),
+            proc_ram: Series::default(),
+            proc_pid: None,
             ram_total: 0,
             range_cpu: Range::ZERO,
             range_temp: Range::ZERO,
@@ -313,6 +323,8 @@ impl History {
             range_gpu: Range::ZERO,
             range_disk_io: Range::ZERO,
             range_disk_used: Range::ZERO,
+            range_proc_cpu: Range::ZERO,
+            range_proc_ram: Range::ZERO,
             clock: 0,
             generation: 0,
             plot_cache: RefCell::new(vec![None; PLOT_CACHE_SLOTS]),
@@ -418,6 +430,47 @@ impl History {
         self.generation = self.generation.wrapping_add(1);
     }
 
+    /// Records one sample for the monitored process. Changing the PID (or
+    /// clearing it) starts both series over so the graph never mixes two
+    /// processes.
+    pub fn track_process(&mut self, pid: Option<u32>, cpu: f32, ram: u64, now_ms: u64) {
+        if pid != self.proc_pid {
+            self.proc_pid = pid;
+            self.proc_cpu = Series::default();
+            self.proc_ram = Series::default();
+        }
+        let Some(_) = pid else {
+            self.range_proc_cpu = Range::ZERO;
+            self.range_proc_ram = Range::ZERO;
+            return;
+        };
+        self.proc_cpu.push_at(cpu.clamp(0.0, 1.0), now_ms);
+        self.proc_ram.push_at(ram as f32, now_ms);
+        self.range_proc_cpu = percent_range(&self.proc_cpu);
+        self.range_proc_ram = Range::from_zero(self.proc_ram.max(), 1024.0);
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// Forgets the monitored process.
+    pub fn reset_process(&mut self) {
+        self.proc_pid = None;
+        self.proc_cpu = Series::default();
+        self.proc_ram = Series::default();
+        self.range_proc_cpu = Range::ZERO;
+        self.range_proc_ram = Range::ZERO;
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// CPU usage range of the monitored process, in percent.
+    pub fn process_cpu_range(&self) -> Range {
+        self.range_proc_cpu
+    }
+
+    /// Resident memory range of the monitored process, in bytes.
+    pub fn process_ram_range(&self) -> Range {
+        self.range_proc_ram
+    }
+
     pub fn cpu_range(&self) -> Range {
         self.range_cpu
     }
@@ -510,6 +563,24 @@ fn ratio(used: u64, total: u64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_history_resets_when_the_pid_changes() {
+        let mut history = History::new();
+        history.track_process(Some(1), 0.2, 100, 0);
+        history.track_process(Some(1), 0.4, 200, 1000);
+        assert_eq!(history.proc_cpu.len(), 2);
+        assert_eq!(history.proc_ram.len(), 2);
+        assert_eq!(history.proc_pid, Some(1));
+
+        history.track_process(Some(2), 0.1, 50, 2000);
+        assert_eq!(history.proc_pid, Some(2));
+        assert_eq!(history.proc_cpu.len(), 1, "new PID starts a new series");
+
+        history.track_process(None, 0.0, 0, 3000);
+        assert_eq!(history.proc_pid, None);
+        assert_eq!(history.proc_cpu.len(), 0, "no series without a PID");
+    }
 
     #[test]
     fn series_keeps_the_newest_samples() {

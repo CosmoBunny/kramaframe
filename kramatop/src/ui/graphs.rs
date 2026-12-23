@@ -928,7 +928,7 @@ fn put_glyph(buf: &mut Buffer, x: u16, y: u16, glyph: char, style: Style) {
 }
 
 /// Splits an area into an upper and a lower half sharing the midline.
-fn halves(area: Rect) -> (Rect, Rect) {
+pub(crate) fn halves(area: Rect) -> (Rect, Rect) {
     let top_height = area.height / 2;
     (
         Rect {
@@ -1086,7 +1086,11 @@ fn column_width(area: Rect, style: crate::config::GraphStyle) -> usize {
 
 /// Newest samples laid out one per cell column (right edge newest), then
 /// repeated across the dot columns of a cell for the sub-cell glyph styles.
-fn cell_columns(series: &Series, area: Rect, style: crate::config::GraphStyle) -> Vec<f32> {
+pub(crate) fn cell_columns(
+    series: &Series,
+    area: Rect,
+    style: crate::config::GraphStyle,
+) -> Vec<f32> {
     let cells = area.width as usize;
     let dots = column_width(area, style);
     let mut out = vec![0.0; dots];
@@ -1106,7 +1110,7 @@ fn cell_columns(series: &Series, area: Rect, style: crate::config::GraphStyle) -
 }
 
 /// A line drawn from precomputed time columns.
-fn line_from<'a>(columns: &'a [f32], color: Color, theme: &Theme) -> Line<'a> {
+pub(crate) fn line_from<'a>(columns: &'a [f32], color: Color, theme: &Theme) -> Line<'a> {
     Line {
         samples: Samples::Columns(columns),
         color,
@@ -1115,7 +1119,7 @@ fn line_from<'a>(columns: &'a [f32], color: Color, theme: &Theme) -> Line<'a> {
 }
 
 /// Newest sample in a series, or `0.0` before anything was recorded.
-fn last(series: &Series) -> f32 {
+pub(crate) fn last(series: &Series) -> f32 {
     series.get(series.len().saturating_sub(1)).unwrap_or(0.0)
 }
 

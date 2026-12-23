@@ -11,7 +11,7 @@ use crate::theme::{Theme, blend};
 const TARGET_WIDTH: u16 = 48;
 
 /// Key hints, padded so the description column lines up.
-const KEYS: [(&str, &str); 21] = [
+const KEYS: [(&str, &str); 22] = [
     ("m / esc         ", "menu / close overlay"),
     ("1 - 6           ", "cpu/process/ram/net/disk/gpu"),
     ("left/right      ", "menu mode / search cursor"),
@@ -25,7 +25,8 @@ const KEYS: [(&str, &str); 21] = [
     ("alt+o           ", "rotate split"),
     ("shift+arrows    ", "move panel border"),
     ("shift+alt+arrows", "swap with neighbour"),
-    ("x / enter       ", "close / action"),
+    ("x               ", "close panel"),
+    ("enter           ", "monitor process / action"),
     ("r               ", "reset layout"),
     ("mouse           ", "drag edge resize, body swap"),
     ("f               ", "search processes"),

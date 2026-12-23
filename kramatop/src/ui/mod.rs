@@ -14,6 +14,7 @@ pub mod graphs;
 pub mod help;
 pub mod memory;
 pub mod menu;
+pub mod monitor;
 pub mod net;
 pub mod process;
 
@@ -28,6 +29,11 @@ pub fn render(f: &mut Frame, app: &App) {
         }
     }
     draw_panel(f, app, focused);
+
+    // The monitor floats over the process table, below the menu and help.
+    if app.monitor_open() {
+        monitor::render(f, app, app.panel_rect(Panel::Process), &app.theme());
+    }
 
     // Overlays sit on top of every panel.
     let menu = app.animator().menu();

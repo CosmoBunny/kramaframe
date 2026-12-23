@@ -54,7 +54,7 @@ cargo build --release -p kramatop
 | `Shift`+arrows | Move the named border one cell; if it is pinned, the opposite shared border moves instead. |
 | `Shift+Alt`+arrows | Swap the focused panel with its neighbour in that direction. |
 | `x` | Close the focused panel. |
-| `Enter` | Run the focused panel's primary action (detail/graph toggle). |
+| `Enter` | On the process table, open/close the selected-process monitor; elsewhere, run the focused panel's primary action (detail/graph toggle). |
 | `r` | Reset the layout to the balanced default tiling. |
 | Mouse | Click to focus, click `[X]` to close, click `[action]` to toggle, drag borders/corners to resize, drag the body onto another panel to swap. |
 | `f` | Open the process search (name or PID). `←`/`→` (or `Home`/`End`) move the caret, `Backspace`/`Delete` edit at it, `Enter` commits the filter so results can be selected, `Esc` clears it. |
@@ -95,7 +95,7 @@ state letter sets a baseline and relative CPU raises it, so a process climbs
 `▁▂▃▅▇` as it gets busier. The active sort column is highlighted in the header
 with a `▲`/`▼` arrow. The cursor row is inverted and marked rows keep a tinted
 accent background across re-sorts and filters. `f` opens a one-line search
-field on the panel's bottom row: a fast 0.18 s right-to-left wipe with a
+field on the panel's bottom row: a 0.5 s right-to-left wipe with a
 fractional block edge reveals a gray surface, then the query fades in behind
 a thin line cursor (`│`) with no underline. The caret moves freely through the
 query (`←`/`→`, `Home`/`End`) and edits happen at its position; long queries
@@ -107,6 +107,13 @@ fit, the panel's right border becomes a scrollbar (`║` track, `█` thumb) wit
 no extra column; `↑`/`↓`, `j`/`k` and the mouse wheel scroll the window. `Shift+M` closes
 overlays, and the palette gained `text` and `surface` roles for primary text
 and raised neutral backgrounds.
+
+`Enter` on a selected process opens a floating monitor container. It follows
+the cursor as the table is navigated and draws a mirrored graph in the CPU
+style: CPU usage grows upward from the midline and resident memory hangs
+downward, with the current `CPU …%  RAM …` values underneath. `Esc`, `Enter`
+again, or the container's `[X]` closes it; switching away from the process
+panel closes it too.
 
 The CPU panel is graph-only (there is no CPU detail panel); its graph carries
 a small thread box on its right, vertically
