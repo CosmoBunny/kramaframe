@@ -28,8 +28,8 @@ const RING_WIDTH: u16 = 18;
 /// Tallest the ring row gets.
 const RING_HEIGHT: u16 = 8;
 
-/// Narrowest graph row that still fits a sidebar and a plot.
-const MIN_ROW_HEIGHT: u16 = 3;
+/// Narrowest graph row that still shows name, CPU, RAM and PID.
+const MIN_ROW_HEIGHT: u16 = 4;
 
 /// Gradient levels used by the sidebar sparklines.
 const LEVELS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
@@ -411,6 +411,20 @@ fn draw_graph_rows(
             );
             y += 1;
         }
+    }
+
+    if selected > rows {
+        let mut text = SmallStr::<16>::new();
+        let _ = write!(text, "[{rows} of {selected}]");
+        let width = text.as_str().chars().count() as u16;
+        let x = area.x + area.width.saturating_sub(width) / 2;
+        buf.set_stringn(
+            x,
+            area.bottom() - 1,
+            text.as_str(),
+            width as usize,
+            Style::default().fg(theme.muted),
+        );
     }
 }
 
