@@ -1,9 +1,10 @@
 //! Selected-process monitor: its own panel with a selection pie and a table.
 //!
-//! The pie is a stacked strip over a legend, ordered by selection, with one
-//! glyph per rank (`█`, `%`, `&`, `*`). Beside it a compact table lists each
-//! process with its id, CPU, memory and thread count. When the panel is tall
-//! enough, a mirrored CPU/RAM graph of the first selection fills the rest.
+//! With several processes selected, a stacked strip over a legend shows each
+//! process's share, filled in that process's own color. Beside it a compact
+//! table lists each process with its id, CPU, memory and thread count. A
+//! single selection has no pie: the table and the mirrored CPU/RAM graph fill
+//! the panel instead.
 
 use core::fmt::Write as _;
 
@@ -22,23 +23,70 @@ use crate::ui::graph;
 use crate::ui::graphs::{cell_columns, halves, line_from};
 use crate::ui::memory::human_bytes_compact;
 
-/// Low to high rank glyphs used by the pie and its legend.
+/// Rank glyphs used as region textures in the pie and its legend.
 const RANK_GLYPHS: [&str; 4] = ["█", "%", "&", "*"];
 
 /// Width of the pie/legend container.
 const PIE_WIDTH: u16 = 18;
 
+/// A pie needs at least two regions; one selection is just a table and graph.
+fn pie_visible(count: usize) -> bool {
+    count >= 2
+}
+
 /// Narrowest table worth placing beside the pie.
 const MIN_TABLE: u16 = 22;
 
-/// Rank color, matching the glyph order.
-fn rank_color(index: usize, theme: &Theme) -> Color {
-    match index {
-        0 => theme.accent,
-        1 => theme.secondary,
-        2 => theme.text,
-        _ => theme.muted,
+/// A process keeps its color when the selection order changes: the palette
+/// slot comes from a hash of its name and PID, with collisions moved on.
+fn selection_colors(processes: &[&ProcessInfo], theme: &Theme) -> Vec<Color> {
+    let palette = [theme.accent, theme.secondary, theme.text, theme.muted];
+    let mut colors: Vec<Color> = Vec::with_capacity(processes.len());
+    for process in processes {
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        for byte in process.name.bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash ^= u64::from(process.pid);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        let mut slot = hash as usize % palette.len();
+        while colors.contains(&palette[slot]) {
+            slot = (slot + 1) % palette.len();
+        }
+        colors.push(palette[slot]);
     }
+    colors
+}
+
+/// Splits `width` cells across `weights` proportionally using the largest
+/// remainder. No minimum is reserved: a process with a tiny share can get no
+/// cell, which is the honest relative fill.
+fn allocate(width: usize, weights: &[f32]) -> Vec<usize> {
+    let mut cells = vec![0usize; weights.len()];
+    let total: f32 = weights.iter().map(|weight| weight.max(0.0)).sum();
+    if width == 0 || weights.is_empty() || total <= 0.0 {
+        return cells;
+    }
+    let exact: Vec<f32> = weights
+        .iter()
+        .map(|weight| weight.max(0.0) / total * width as f32)
+        .collect();
+    let mut used = 0;
+    for (cell, value) in cells.iter_mut().zip(&exact) {
+        *cell = value.floor() as usize;
+        used += *cell;
+    }
+    let mut order: Vec<usize> = (0..weights.len()).collect();
+    order.sort_by(|a, b| {
+        let fa = exact[*a] - exact[*a].floor();
+        let fb = exact[*b] - exact[*b].floor();
+        fb.total_cmp(&fa)
+    });
+    for index in order.into_iter().take(width.saturating_sub(used)) {
+        cells[index] += 1;
+    }
+    cells
 }
 
 pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
@@ -72,19 +120,23 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         return;
     }
 
+    let colors = selection_colors(&processes, theme);
+    let multi = pie_visible(processes.len());
     let beside = inner.width >= PIE_WIDTH + 1 + MIN_TABLE;
     let pie_height = (processes.len() as u16 + 4).clamp(5, 8);
-    let chart_height = pie_height.min(inner.height);
-    let chart = Rect {
-        height: chart_height,
-        ..inner
-    };
+    let table_height = (processes.len() as u16 + 1).min(inner.height);
     let buf = f.buffer_mut();
-    if beside {
+
+    if multi && beside {
+        let chart = Rect {
+            height: pie_height.min(inner.height),
+            ..inner
+        };
         draw_pie(
             buf,
             Rect::new(chart.x, chart.y, PIE_WIDTH, chart.height),
             &processes,
+            &colors,
             theme,
         );
         draw_table(
@@ -95,35 +147,66 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
                 ..chart
             },
             &processes,
+            &colors,
             theme,
         );
+        let graph_area = Rect {
+            y: inner.y + chart.height,
+            height: inner.height - chart.height,
+            ..inner
+        };
+        if graph_area.height >= 4 {
+            draw_history(buf, graph_area, app, theme);
+        }
+    } else if multi {
+        let pie = Rect {
+            height: pie_height.min(inner.height),
+            ..inner
+        };
+        draw_pie(buf, pie, &processes, &colors, theme);
+        if inner.height > pie.height {
+            draw_table(
+                buf,
+                Rect {
+                    y: inner.y + pie.height,
+                    height: inner.height - pie.height,
+                    ..inner
+                },
+                &processes,
+                &colors,
+                theme,
+            );
+        }
     } else {
-        draw_pie(buf, chart, &processes, theme);
-    }
-
-    let graph_area = Rect {
-        y: inner.y + chart_height,
-        height: inner.height - chart_height,
-        ..inner
-    };
-    if beside && graph_area.height >= 4 {
-        draw_history(buf, graph_area, app, processes[0], theme);
-    } else if !beside && inner.height > chart_height {
         draw_table(
             buf,
             Rect {
-                y: inner.y + chart_height,
-                height: inner.height - chart_height,
+                height: table_height,
                 ..inner
             },
             &processes,
+            &colors,
             theme,
         );
+        let graph_area = Rect {
+            y: inner.y + table_height,
+            height: inner.height - table_height,
+            ..inner
+        };
+        if graph_area.height >= 4 {
+            draw_history(buf, graph_area, app, theme);
+        }
     }
 }
 
 /// Draws the stacked selection strip, the legend and the floppy-like frame.
-fn draw_pie(buf: &mut Buffer, area: Rect, processes: &[&ProcessInfo], theme: &Theme) {
+fn draw_pie(
+    buf: &mut Buffer,
+    area: Rect,
+    processes: &[&ProcessInfo],
+    colors: &[Color],
+    theme: &Theme,
+) {
     let width = area.width.min(PIE_WIDTH);
     let height = area.height.min(8);
     if width < 4 || height < 3 {
@@ -133,29 +216,13 @@ fn draw_pie(buf: &mut Buffer, area: Rect, processes: &[&ProcessInfo], theme: &Th
     let free = Style::default().bg(theme.surface);
     let count = processes.len().min(4).min(width as usize);
 
-    // One cell per process first, then hand the rest out by CPU share so a
-    // selected process never disappears from the strip.
+    // Pure relative fill: CPU share across the strip, no reserved cells.
     let weights: Vec<f32> = processes
         .iter()
         .take(count)
         .map(|process| process.cpu.max(0.0))
         .collect();
-    let total: f32 = weights.iter().sum();
-    let shares: Vec<f32> = if total > 0.0 {
-        weights.iter().map(|weight| weight / total).collect()
-    } else {
-        vec![1.0 / count as f32; count]
-    };
-    let mut cells = vec![1usize; count];
-    for _ in 0..(width as usize).saturating_sub(count) {
-        let next = (0..count)
-            .max_by(|a, b| {
-                let score = |index: usize| shares[index] - cells[index] as f32 / f32::from(width);
-                score(*a).total_cmp(&score(*b))
-            })
-            .unwrap_or(0);
-        cells[next] += 1;
-    }
+    let cells = allocate(width as usize, &weights);
     let mut x = area.x;
     for (index, cells) in cells.iter().enumerate() {
         for _ in 0..*cells {
@@ -163,8 +230,8 @@ fn draw_pie(buf: &mut Buffer, area: Rect, processes: &[&ProcessInfo], theme: &Th
                 break;
             }
             let cell = &mut buf[(x, area.y)];
-            cell.set_symbol(RANK_GLYPHS[index]);
-            cell.set_style(Style::default().fg(rank_color(index, theme)));
+            cell.set_symbol(RANK_GLYPHS[index.min(RANK_GLYPHS.len() - 1)]);
+            cell.set_style(Style::default().fg(colors[index]));
             x += 1;
         }
     }
@@ -205,13 +272,19 @@ fn draw_pie(buf: &mut Buffer, area: Rect, processes: &[&ProcessInfo], theme: &Th
             y,
             &name,
             room.saturating_sub(2),
-            Style::default().fg(rank_color(index, theme)),
+            Style::default().fg(colors[index]),
         );
     }
 }
 
 /// Compact process table: rank, name, id, CPU, memory and threads.
-fn draw_table(buf: &mut Buffer, area: Rect, processes: &[&ProcessInfo], theme: &Theme) {
+fn draw_table(
+    buf: &mut Buffer,
+    area: Rect,
+    processes: &[&ProcessInfo],
+    colors: &[Color],
+    theme: &Theme,
+) {
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -262,7 +335,7 @@ fn draw_table(buf: &mut Buffer, area: Rect, processes: &[&ProcessInfo], theme: &
                 y,
                 &process.name,
                 area.width.saturating_sub(2) as usize,
-                Style::default().fg(rank_color(index, theme)),
+                Style::default().fg(colors[index]),
             );
             y += 1;
             continue;
@@ -273,7 +346,7 @@ fn draw_table(buf: &mut Buffer, area: Rect, processes: &[&ProcessInfo], theme: &
             y,
             &process.name,
             name_w,
-            Style::default().fg(rank_color(index, theme)),
+            Style::default().fg(colors[index]),
         );
         let mut value = SmallStr::<16>::new();
         let _ = write!(value, "{:>width$}", process.pid, width = pid_w as usize);
@@ -285,7 +358,7 @@ fn draw_table(buf: &mut Buffer, area: Rect, processes: &[&ProcessInfo], theme: &
 
         let memory = human_bytes_compact(process.memory);
         let mut value = SmallStr::<16>::new();
-        let _ = write!(value, "{:>width$}", memory, width = mem_w as usize);
+        let _ = write!(value, "{memory:>width$}", width = mem_w as usize);
         buf.set_stringn(mem_x, y, value.as_str(), mem_w as usize, value_style);
 
         let mut value = SmallStr::<16>::new();
@@ -296,7 +369,7 @@ fn draw_table(buf: &mut Buffer, area: Rect, processes: &[&ProcessInfo], theme: &
 }
 
 /// Mirrored CPU/RAM history for the first selected process.
-fn draw_history(buf: &mut Buffer, area: Rect, app: &App, _process: &ProcessInfo, theme: &Theme) {
+fn draw_history(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
     let history = app.history();
     let style = app.graph_style();
     let cpu_max = (history.process_cpu_range().max / 100.0).max(0.01);
@@ -412,7 +485,31 @@ mod tests {
     }
 
     #[test]
-    fn renders_the_selection_pie_and_table_for_the_cursor_process() {
+    fn allocate_is_purely_relative() {
+        assert_eq!(allocate(18, &[60.0, 20.0, 15.0]), vec![11, 4, 3]);
+        // A tiny share gets no reserved cell.
+        assert_eq!(allocate(18, &[1000.0, 1.0, 1.0]), vec![18, 0, 0]);
+        // All zero weights cannot invent a split.
+        assert_eq!(allocate(18, &[0.0, 0.0]), vec![0, 0]);
+        assert_eq!(allocate(0, &[1.0]), vec![0]);
+    }
+
+    #[test]
+    fn process_colors_are_stable_per_process() {
+        let theme = &crate::theme::THEMES[0];
+        let a = process(1, "alpha", 1.0);
+        let b = process(2, "beta", 1.0);
+        let first = selection_colors(&[&a, &b], theme);
+        assert_eq!(first, selection_colors(&[&a, &b], theme));
+        assert_eq!(first[0], selection_colors(&[&a], theme)[0]);
+        assert_ne!(
+            first[0], first[1],
+            "distinct selections get distinct colors"
+        );
+    }
+
+    #[test]
+    fn single_selection_renders_no_pie() {
         let mut app = app(vec![process(42, "alpha", 25.0)]);
         app.resize(Rect::new(0, 0, 80, 24));
         app.handle_key(ratatui::crossterm::event::KeyCode::Enter);
@@ -425,7 +522,8 @@ mod tests {
         assert!(text.contains("CPU"), "{text}");
         assert!(text.contains("MEM"), "{text}");
         assert!(text.contains("THR"), "{text}");
-        assert!(text.contains('█'), "pie glyph missing: {text}");
+        assert!(!pie_visible(1), "one selection has no pie");
+        assert!(pie_visible(2));
     }
 
     #[test]
@@ -437,11 +535,12 @@ mod tests {
         ]);
         app.resize(Rect::new(0, 0, 80, 24));
         app.handle_key(ratatui::crossterm::event::KeyCode::Enter);
-        // Mark rows in a deliberate order from the process table.
+        // Mark rows in a deliberate order from the monitor panel.
         app.handle_key(ratatui::crossterm::event::KeyCode::Char(' '));
         app.handle_key(ratatui::crossterm::event::KeyCode::Down);
         app.handle_key(ratatui::crossterm::event::KeyCode::Char(' '));
         assert_eq!(app.process_marks().len(), 2);
+
         let text = screen(&app, 80, 24);
         assert!(text.contains('█'), "{text}");
         assert!(text.contains('%'), "second rank glyph missing: {text}");
