@@ -1,8 +1,8 @@
 //! Selected-process monitor: its own panel with a selection pie and a table.
 //!
-//! With several processes selected, a stacked strip over a legend shows each
-//! process's share, filled in that process's own color. Beside it a compact
-//! table lists each process with its id, CPU, memory and thread count. A
+//! With several processes selected, a braille pie chart shows each process's
+//! CPU share in that process's own color. Beside it a compact table is the
+//! legend, listing each process with its id, CPU, memory and thread count. A
 //! single selection has no pie: the table and the mirrored CPU/RAM graph fill
 //! the panel instead.
 
@@ -23,19 +23,19 @@ use crate::ui::graph;
 use crate::ui::graphs::{cell_columns, halves, line_from};
 use crate::ui::memory::human_bytes_compact;
 
-/// Rank glyphs used as region textures in the pie and its legend.
-const RANK_GLYPHS: [&str; 4] = ["█", "%", "&", "*"];
-
-/// Width of the pie/legend container.
+/// Width of the pie container.
 const PIE_WIDTH: u16 = 18;
+
+/// Narrowest table worth placing beside the pie.
+const MIN_TABLE: u16 = 22;
+
+/// Braille dot bits for the 2x4 dot grid inside one cell.
+const BRAILLE_BITS: [[u8; 4]; 2] = [[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x80]];
 
 /// A pie needs at least two regions; one selection is just a table and graph.
 fn pie_visible(count: usize) -> bool {
     count >= 2
 }
-
-/// Narrowest table worth placing beside the pie.
-const MIN_TABLE: u16 = 22;
 
 /// A process keeps its color when the selection order changes: the palette
 /// slot comes from a hash of its name and PID, with collisions moved on.
@@ -59,34 +59,12 @@ fn selection_colors(processes: &[&ProcessInfo], theme: &Theme) -> Vec<Color> {
     colors
 }
 
-/// Splits `width` cells across `weights` proportionally using the largest
-/// remainder. No minimum is reserved: a process with a tiny share can get no
-/// cell, which is the honest relative fill.
-fn allocate(width: usize, weights: &[f32]) -> Vec<usize> {
-    let mut cells = vec![0usize; weights.len()];
-    let total: f32 = weights.iter().map(|weight| weight.max(0.0)).sum();
-    if width == 0 || weights.is_empty() || total <= 0.0 {
-        return cells;
-    }
-    let exact: Vec<f32> = weights
+/// Which slice an angle (`0..TAU`, clockwise from the top) falls in.
+fn slice_at(angle: f32, cumulative: &[f32]) -> usize {
+    cumulative
         .iter()
-        .map(|weight| weight.max(0.0) / total * width as f32)
-        .collect();
-    let mut used = 0;
-    for (cell, value) in cells.iter_mut().zip(&exact) {
-        *cell = value.floor() as usize;
-        used += *cell;
-    }
-    let mut order: Vec<usize> = (0..weights.len()).collect();
-    order.sort_by(|a, b| {
-        let fa = exact[*a] - exact[*a].floor();
-        let fb = exact[*b] - exact[*b].floor();
-        fb.total_cmp(&fa)
-    });
-    for index in order.into_iter().take(width.saturating_sub(used)) {
-        cells[index] += 1;
-    }
-    cells
+        .position(|end| angle <= *end)
+        .unwrap_or_else(|| cumulative.len().saturating_sub(1))
 }
 
 pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
@@ -123,13 +101,12 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
     let colors = selection_colors(&processes, theme);
     let multi = pie_visible(processes.len());
     let beside = inner.width >= PIE_WIDTH + 1 + MIN_TABLE;
-    let pie_height = (processes.len() as u16 + 4).clamp(5, 8);
     let table_height = (processes.len() as u16 + 1).min(inner.height);
     let buf = f.buffer_mut();
 
     if multi && beside {
         let chart = Rect {
-            height: pie_height.min(inner.height),
+            height: inner.height.min(8),
             ..inner
         };
         draw_pie(
@@ -137,7 +114,6 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
             Rect::new(chart.x, chart.y, PIE_WIDTH, chart.height),
             &processes,
             &colors,
-            theme,
         );
         draw_table(
             buf,
@@ -151,7 +127,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
             theme,
         );
         let graph_area = Rect {
-            y: inner.y + chart.height,
+            y: chart.y + chart.height,
             height: inner.height - chart.height,
             ..inner
         };
@@ -160,10 +136,10 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         }
     } else if multi {
         let pie = Rect {
-            height: pie_height.min(inner.height),
+            height: inner.height.min(8),
             ..inner
         };
-        draw_pie(buf, pie, &processes, &colors, theme);
+        draw_pie(buf, pie, &processes, &colors);
         if inner.height > pie.height {
             draw_table(
                 buf,
@@ -199,81 +175,73 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
     }
 }
 
-/// Draws the stacked selection strip, the legend and the floppy-like frame.
-fn draw_pie(
-    buf: &mut Buffer,
-    area: Rect,
-    processes: &[&ProcessInfo],
-    colors: &[Color],
-    theme: &Theme,
-) {
+/// Draws a real braille pie chart: each dot inside the ellipse is assigned to
+/// a slice by its angle, and every cell takes the color of its dominant slice.
+fn draw_pie(buf: &mut Buffer, area: Rect, processes: &[&ProcessInfo], colors: &[Color]) {
     let width = area.width.min(PIE_WIDTH);
     let height = area.height.min(8);
-    if width < 4 || height < 3 {
+    if width < 6 || height < 4 {
         return;
     }
-    let body = Style::default().fg(theme.text);
-    let free = Style::default().bg(theme.surface);
-    let count = processes.len().min(4).min(width as usize);
-
-    // Pure relative fill: CPU share across the strip, no reserved cells.
+    let count = processes.len().min(4);
     let weights: Vec<f32> = processes
         .iter()
         .take(count)
         .map(|process| process.cpu.max(0.0))
         .collect();
-    let cells = allocate(width as usize, &weights);
-    let mut x = area.x;
-    for (index, cells) in cells.iter().enumerate() {
-        for _ in 0..*cells {
-            if x >= area.x + width {
-                break;
+    let total: f32 = weights.iter().sum();
+    if total <= 0.0 {
+        return;
+    }
+    let mut cumulative = Vec::with_capacity(count);
+    let mut acc = 0.0;
+    for weight in &weights {
+        acc += weight / total * std::f32::consts::TAU;
+        cumulative.push(acc);
+    }
+
+    let cx = f32::from(width) / 2.0;
+    let cy = f32::from(height) / 2.0;
+    let rx = (f32::from(width) / 2.0 - 1.0).max(1.0);
+    // One cell is about twice as tall as it is wide, so the vertical radius
+    // in cell units is half the horizontal one.
+    let ry = (rx / 2.0).min(f32::from(height) / 2.0 - 0.5).max(0.5);
+
+    for cell_y in 0..height {
+        for cell_x in 0..width {
+            let mut bits = 0u8;
+            let mut counts = vec![0u16; count];
+            for (dx, column) in (0..2).enumerate() {
+                for (dy, row) in (0..4).enumerate() {
+                    let px = f32::from(cell_x) + (dx as f32 + 0.5) / 2.0;
+                    let py = f32::from(cell_y) + (dy as f32 + 0.5) / 4.0;
+                    let nx = (px - cx) / rx;
+                    let ny = (py - cy) / ry;
+                    if nx * nx + ny * ny > 1.0 {
+                        continue;
+                    }
+                    bits |= BRAILLE_BITS[column][row];
+                    let angle = nx.atan2(-ny).rem_euclid(std::f32::consts::TAU);
+                    counts[slice_at(angle, &cumulative)] += 1;
+                }
             }
-            let cell = &mut buf[(x, area.y)];
-            cell.set_symbol(RANK_GLYPHS[index.min(RANK_GLYPHS.len() - 1)]);
-            cell.set_style(Style::default().fg(colors[index]));
-            x += 1;
+            if bits == 0 {
+                continue;
+            }
+            let slice = counts
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, dots)| **dots)
+                .map(|(index, _)| index)
+                .unwrap_or(0);
+            let cell = &mut buf[(area.x + cell_x, area.y + cell_y)];
+            cell.set_symbol(
+                &char::from_u32(0x2800 + u32::from(bits))
+                    .unwrap_or(' ')
+                    .to_string(),
+            );
+            cell.set_style(Style::default().fg(colors[slice]));
         }
-    }
-
-    for y in 1..height {
-        for x in 0..width {
-            let (symbol, style) = if y == height - 1 {
-                if x < 10 { ("█", body) } else { (" ", free) }
-            } else if x < 2 {
-                ("█", body)
-            } else if x >= width.saturating_sub(2) {
-                (" ", free)
-            } else {
-                (" ", Style::default())
-            };
-            let cell = &mut buf[(area.x + x, area.y + y)];
-            cell.set_symbol(symbol);
-            cell.set_style(style);
-        }
-    }
-
-    for (index, process) in processes.iter().take(4).enumerate() {
-        let y = area.y + 2 + index as u16;
-        if y >= area.y + height.saturating_sub(1) {
-            break;
-        }
-        let x = area.x + 5;
-        let room = width.saturating_sub(7) as usize;
-        if room == 0 {
-            continue;
-        }
-        let mut label = SmallStr::<24>::new();
-        let _ = write!(label, "{index}");
-        buf.set_stringn(x, y, label.as_str(), 1, Style::default().fg(theme.muted));
-        let name: String = process.name.chars().take(room.saturating_sub(2)).collect();
-        buf.set_stringn(
-            x + 2,
-            y,
-            &name,
-            room.saturating_sub(2),
-            Style::default().fg(colors[index]),
-        );
     }
 }
 
@@ -485,13 +453,11 @@ mod tests {
     }
 
     #[test]
-    fn allocate_is_purely_relative() {
-        assert_eq!(allocate(18, &[60.0, 20.0, 15.0]), vec![11, 4, 3]);
-        // A tiny share gets no reserved cell.
-        assert_eq!(allocate(18, &[1000.0, 1.0, 1.0]), vec![18, 0, 0]);
-        // All zero weights cannot invent a split.
-        assert_eq!(allocate(18, &[0.0, 0.0]), vec![0, 0]);
-        assert_eq!(allocate(0, &[1.0]), vec![0]);
+    fn slices_are_ordered_by_cumulative_share() {
+        let cumulative = [1.0, 3.0, std::f32::consts::TAU];
+        assert_eq!(slice_at(0.5, &cumulative), 0);
+        assert_eq!(slice_at(2.0, &cumulative), 1);
+        assert_eq!(slice_at(5.0, &cumulative), 2);
     }
 
     #[test]
@@ -542,12 +508,16 @@ mod tests {
         assert_eq!(app.process_marks().len(), 2);
 
         let text = screen(&app, 80, 24);
-        assert!(text.contains('█'), "{text}");
-        assert!(text.contains('%'), "second rank glyph missing: {text}");
-        // Legend names follow the mark order.
+        // The table doubles as the legend, in mark order.
         let first = text.find("first").expect("first name");
         let second = text.find("second").expect("second name");
         assert!(first < second, "selection order lost: {text}");
+        // The pie is drawn with braille glyphs.
+        assert!(
+            text.chars()
+                .any(|ch| ('\u{2800}'..='\u{28ff}').contains(&ch)),
+            "pie missing: {text}"
+        );
     }
 
     #[test]

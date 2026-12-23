@@ -110,13 +110,12 @@ and raised neutral backgrounds.
 
 `Enter` on the process table opens a separate monitor panel. It charts up to
 four processes: the rows marked with `Space`, in selection order, or the
-cursor row when nothing is marked. With two or more selections, a stacked
-strip with one region texture per rank (`█`, `%`, `&`, `*`) sits over a legend;
-each region and its name use that process's own color, derived from its name
-and PID, and the strip is split purely by CPU share (no reserved cells). A
-single selection draws no pie at all: just the table and the graph. Beside the
-pie, a compact table lists each process's name, PID, CPU, memory and thread
-count. When the panel is tall enough, a mirrored CPU-style graph of the first
+cursor row when nothing is marked. With two or more selections, a braille pie
+chart splits the CPU share in selection order; each slice and its name use
+that process's own color, derived from its name and PID, with no reserved
+cells. A single selection draws no pie at all: just the table and the graph.
+Beside the pie, a compact table doubles as the legend, listing each process's
+name, PID, CPU, memory and thread count. When the panel is tall enough, a mirrored CPU-style graph of the first
 selection fills the rest (CPU grows upward from the midline, resident memory
 hangs downward). `↑`/`↓` still move the process selection while the monitor
 has focus. `Esc`, `Enter` again, or the panel's `[X]` closes it; hiding the
