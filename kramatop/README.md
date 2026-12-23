@@ -110,15 +110,18 @@ and raised neutral backgrounds.
 
 `Enter` on the process table opens a separate monitor panel. It charts up to
 four processes: the rows marked with `Space`, in selection order, or the
-cursor row when nothing is marked. With more than one selection, a
-`[Chart CPU]` / `[Chart RAM]` label row sits over two solid share strips
-painted in each process's background color. Below, one continuous container
-stacks a row per process, separated by shared `├…┤` dividers. Each row has a
-CPU/RAM graph (CPU grows upward, resident memory hangs downward, history
-stretched across the width) and an attached sidebar carrying the process name,
-CPU and RAM sparklines, thread count, usage (`n%` and memory) and PID. Rows keep
-their core fields when short; a `[n of m]` marker on the bottom border shows
-when not every selection fits. `↑`/`↓` still move the process selection while the
+cursor row when nothing is marked. With more than one selection, a CPU ring
+and a RAM ring share the top row, painting each process's share as solid
+background regions with a legend in the hole. Below them, one row per selected
+process is stacked directly inside the panel frame, separated by shared `├…┤`
+dividers that tee into the panel border (no extra box inside the panel). Each
+row has a CPU/RAM graph (CPU grows upward, resident memory hangs downward,
+history stretched across the width) and an attached sidebar carrying the
+process name, CPU and RAM sparklines, thread count, usage (`n%` and memory)
+and PID. Rows keep their core fields when short; a `[n of m]` marker on the
+bottom border shows when not every selection fits. Rings only appear when at
+least one full graph row still fits below them. `↑`/`↓` still move the process
+selection while the
 monitor has focus. `Esc`, `Enter` again, or the panel's `[X]` closes it; hiding
 the process panel closes it too.
 
