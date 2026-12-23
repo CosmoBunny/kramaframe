@@ -2,8 +2,9 @@
 //!
 //! The CPU and RAM rings paint the selection's share as solid background
 //! regions. Below them, one row per selected process carries its own CPU/RAM
-//! graph and an attached sidebar with name, sparklines, threads, usage and PID.
-//! Everything sits directly in the panel frame; dividers tee into its border.
+//! graph on a shared comparative scale and a compact centered sidebar with
+//! name, threads, usage and PID. Everything sits directly in the panel frame;
+//! dividers tee into its border.
 
 use core::fmt::Write as _;
 
@@ -31,9 +32,6 @@ const RING_HEIGHT: u16 = 8;
 
 /// Narrowest graph row that still shows name, CPU, RAM and PID.
 const MIN_ROW_HEIGHT: u16 = 4;
-
-/// Gradient levels used by the sidebar sparklines.
-const LEVELS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
 /// Which share a ring paints.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -369,6 +367,21 @@ fn draw_rows(
     let base = content / rows;
     let extra = content % rows;
 
+    // One shared scale per metric so the rows compare against each other:
+    // the busiest process sets the height, the quiet ones stay proportional.
+    let mut cpu_max = 0.0_f32;
+    let mut ram_max = 0.0_f32;
+    for process in processes.iter().take(rows) {
+        cpu_max = cpu_max.max(process.cpu.max(0.0) / 100.0);
+        ram_max = ram_max.max(process.memory as f32);
+        if let Some(track) = app.history().process_track(process.pid) {
+            cpu_max = cpu_max.max(track.cpu_range().max / 100.0);
+            ram_max = ram_max.max(track.ram_range().max);
+        }
+    }
+    let cpu_max = cpu_max.max(0.01);
+    let ram_max = ram_max.max(1.0);
+
     let mut y = area.y;
     for (index, process) in processes.iter().take(rows).enumerate() {
         let height = base + usize::from(index < extra);
@@ -376,7 +389,17 @@ fn draw_rows(
             break;
         }
         let row = Rect::new(area.x, y, area.width, height as u16);
-        draw_graph_row(buf, row, app, process, colors[index], theme, border);
+        draw_graph_row(
+            buf,
+            row,
+            app,
+            process,
+            colors[index],
+            theme,
+            border,
+            cpu_max,
+            ram_max,
+        );
         y += height as u16;
         if index + 1 < rows {
             draw_divider(buf, area, y, border);
@@ -410,6 +433,8 @@ fn draw_graph_row(
     color: Color,
     theme: &Theme,
     border: Color,
+    cpu_max: f32,
+    ram_max: f32,
 ) {
     if area.width < 10 || area.height == 0 {
         return;
@@ -430,34 +455,32 @@ fn draw_graph_row(
         track,
         crate::config::GraphStyle::Eighths,
         theme,
+        cpu_max,
+        ram_max,
     );
-    draw_sidebar(buf, sidebar_x, area, process, track, color, theme, border);
+    draw_sidebar(buf, sidebar_x, area, process, color, theme, border);
 }
 
-/// Mirrored CPU/RAM history for one process.
+/// Mirrored CPU/RAM history for one process, drawn on the shared scales.
+#[allow(clippy::too_many_arguments)]
 fn draw_process_graph(
     buf: &mut Buffer,
     area: Rect,
     track: Option<&ProcessTrack>,
     style: crate::config::GraphStyle,
     theme: &Theme,
+    cpu_max: f32,
+    ram_max: f32,
 ) {
     if area.width < 4 || area.height == 0 {
         return;
     }
     let empty = Series::default();
-    let (cpu, ram, cpu_range, ram_range) = match track {
-        Some(track) => (
-            &track.cpu,
-            &track.ram,
-            track.cpu_range().max / 100.0,
-            track.ram_range().max,
-        ),
-        None => (&empty, &empty, 0.0, 0.0),
+    let (cpu, ram) = match track {
+        Some(track) => (&track.cpu, &track.ram),
+        None => (&empty, &empty),
     };
     let (top, bottom) = halves(area);
-    let cpu_max = cpu_range.max(0.01);
-    let ram_max = ram_range.max(1.0);
 
     let cpu_columns = cell_columns(cpu, top, style);
     graph::render_ranged(
@@ -483,38 +506,42 @@ fn draw_process_graph(
     }
 }
 
-/// Sidebar attached to the right border: name on top, fields in the middle,
-/// PID on the bottom.
+/// Compact sidebar box held against the right border, vertically centered
+/// in the row like the CPU thread box. It only carries Thread and the CPU/RAM
+/// usage values; the sparks were removed to keep the box small.
 #[allow(clippy::too_many_arguments)]
 fn draw_sidebar(
     buf: &mut Buffer,
     x: u16,
     area: Rect,
     process: &ProcessInfo,
-    track: Option<&ProcessTrack>,
     color: Color,
     theme: &Theme,
     border_color: Color,
 ) {
     let right = area.right();
-    let bottom = area.bottom() - 1;
-    if x >= right || area.height < 2 {
+    if x + 4 >= right || area.height < 3 {
         return;
     }
+    // Name + fields + PID; two content rows (Thread, Usage).
+    let box_height = area.height.min(4);
+    let top = area.y + area.height.saturating_sub(box_height) / 2;
+    let bottom = top + box_height - 1;
     let border = Style::default().fg(border_color);
 
-    // Top and bottom joins into the outer right border.
-    put(buf, x, area.y, "┌", border);
+    // Top border: `┌[name]───┤` into the panel's right border.
+    put(buf, x, top, "┌", border);
     let mut label = SmallStr::<32>::new();
     let _ = write!(label, "[{}]", process.name);
     let room = right.saturating_sub(x + 1) as usize;
     let clipped = clip(label.as_str(), room);
-    buf.set_stringn(x + 1, area.y, clipped, room, border);
+    buf.set_stringn(x + 1, top, clipped, room, Style::default().fg(color));
     for fill in (x + 1 + clipped.chars().count() as u16)..right {
-        put(buf, fill, area.y, "─", border);
+        put(buf, fill, top, "─", border);
     }
-    put(buf, right, area.y, "┤", border);
+    put(buf, right, top, "┤", border);
 
+    // Bottom border: `└[pid]────┤`.
     put(buf, x, bottom, "└", border);
     let mut pid = SmallStr::<16>::new();
     let _ = write!(pid, "[{}]", process.pid);
@@ -526,7 +553,7 @@ fn draw_sidebar(
     }
     put(buf, right, bottom, "┤", border);
 
-    for y in area.y + 1..bottom {
+    for y in top + 1..bottom {
         put(buf, x, y, "│", border);
         put(buf, right, y, "│", border);
         for cell in x + 1..right {
@@ -534,49 +561,10 @@ fn draw_sidebar(
         }
     }
 
-    // Fields, dropped from the bottom as the row gets shorter.
-    let content = bottom.saturating_sub(area.y + 1) as usize;
-    if content == 0 {
-        return;
-    }
     let field_x = x + 1;
     let field_w = right.saturating_sub(field_x) as usize;
-    let cpu_max = track.map_or(1.0, |t| (t.cpu_range().max / 100.0).max(0.01));
-    let ram_max = track.map_or(1.0, |t| t.ram_range().max.max(1.0));
-    let spark_w = field_w.saturating_sub(4);
-
-    let mut row = area.y + 1;
-    if content >= 1 {
-        draw_spark_field(
-            buf,
-            field_x,
-            row,
-            field_w,
-            "CPU",
-            track.map(|t| &t.cpu),
-            spark_w,
-            cpu_max,
-            theme.accent,
-            theme,
-        );
-        row += 1;
-    }
-    if content >= 2 {
-        draw_spark_field(
-            buf,
-            field_x,
-            row,
-            field_w,
-            "RAM",
-            track.map(|t| &t.ram),
-            spark_w,
-            ram_max,
-            theme.secondary,
-            theme,
-        );
-        row += 1;
-    }
-    if content >= 3 {
+    let mut row = top + 1;
+    if row < bottom {
         let mut text = SmallStr::<32>::new();
         let _ = write!(text, "Thread {}", process.threads);
         buf.set_stringn(
@@ -588,7 +576,7 @@ fn draw_sidebar(
         );
         row += 1;
     }
-    if content >= 4 {
+    if row < bottom {
         let mut text = SmallStr::<48>::new();
         let _ = write!(
             text,
@@ -604,52 +592,6 @@ fn draw_sidebar(
             Style::default().fg(theme.muted),
         );
     }
-
-    // The name label carries the process color.
-    let name_y = area.y;
-    let mut name = SmallStr::<32>::new();
-    let _ = write!(name, "[{}]", process.name);
-    let room = right.saturating_sub(x + 1) as usize;
-    let clipped = clip(name.as_str(), room);
-    buf.set_stringn(x + 1, name_y, clipped, room, Style::default().fg(color));
-}
-
-/// `CPU ` or `RAM ` plus a compact sparkline.
-#[allow(clippy::too_many_arguments)]
-fn draw_spark_field(
-    buf: &mut Buffer,
-    x: u16,
-    y: u16,
-    width: usize,
-    name: &str,
-    series: Option<&Series>,
-    spark_w: usize,
-    max: f32,
-    color: Color,
-    theme: &Theme,
-) {
-    let mut head = SmallStr::<8>::new();
-    let _ = write!(head, "{name} ");
-    buf.set_stringn(x, y, head.as_str(), width, Style::default().fg(theme.muted));
-    if spark_w == 0 {
-        return;
-    }
-    let mut samples = vec![0.0; spark_w];
-    if let Some(series) = series {
-        series.strip(spark_w, &mut samples);
-    }
-    let mut out = String::with_capacity(spark_w);
-    for value in samples {
-        let level = ((value / max).clamp(0.0, 1.0) * 7.0) as usize;
-        out.push(LEVELS[level.min(LEVELS.len() - 1)]);
-    }
-    buf.set_stringn(
-        x + head.as_str().chars().count() as u16,
-        y,
-        &out,
-        spark_w,
-        Style::default().fg(color),
-    );
 }
 
 fn put(buf: &mut Buffer, x: u16, y: u16, text: &str, style: Style) {
@@ -854,14 +796,26 @@ mod tests {
         assert!(text.contains("[1]"), "{text}");
         assert!(text.contains("Thread 4"), "{text}");
         assert!(text.contains("├"), "shared dividers missing: {text}");
-        assert!(
-            !text.contains("│┌"),
-            "a second box sits inside the panel: {text}"
-        );
-        assert!(
-            !text.contains("│└"),
-            "a second box sits inside the panel: {text}"
-        );
+    }
+
+    #[test]
+    fn sidebar_is_compact_and_centered_with_only_thread_and_usage() {
+        let theme = &crate::theme::THEMES[0];
+        let process = process(42, "alpha", 15.0);
+        let color = selection_colors(&[&process], theme)[0];
+        let area = Rect::new(0, 0, 30, 10);
+        let mut buf = Buffer::empty(area);
+        draw_sidebar(&mut buf, 8, area, &process, color, theme, theme.dim);
+        let text: String = buf.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(text.contains("Thread 4"), "{text}");
+        assert!(text.contains("Usage: 15%"), "{text}");
+        assert!(!text.contains("CPU "), "sparkline field removed: {text}");
+        assert!(!text.contains("RAM "), "sparkline field removed: {text}");
+        // Box height is 4 and vertically centered in a 10-row row.
+        assert_eq!(buf[(8, 3)].symbol(), "┌");
+        assert_eq!(buf[(8, 6)].symbol(), "└");
+        assert_eq!(buf[(8, 2)].symbol(), " ");
+        assert_eq!(buf[(8, 7)].symbol(), " ");
     }
 
     #[test]

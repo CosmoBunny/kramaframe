@@ -116,10 +116,11 @@ background regions with a legend in the hole. Below them, one row per selected
 process is stacked directly inside the panel frame, separated by shared `├…┤`
 dividers that tee into the panel border (no extra box inside the panel). Each
 row has a CPU/RAM graph (CPU grows upward, resident memory hangs downward,
-history stretched across the width) and an attached sidebar carrying the
-process name, CPU and RAM sparklines, thread count, usage (`n%` and memory)
-and PID. Rows keep their core fields when short; a `[n of m]` marker on the
-bottom border shows when not every selection fits. Rings only appear when at
+history scrolling right to left on a shared scale so processes compare against
+each other) and a compact sidebar vertically centered like the CPU thread box,
+carrying the process name, thread count, usage (`n%` and memory) and PID. Rows
+keep their core fields when short; a `[n of m]` marker on the bottom border
+shows when not every selection fits. Rings only appear when at
 least one full graph row still fits below them. `↑`/`↓` still move the process
 selection while the
 monitor has focus. `Esc`, `Enter` again, or the panel's `[X]` closes it; hiding
