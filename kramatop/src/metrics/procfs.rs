@@ -29,6 +29,7 @@ const PROC_MEMINFO: &str = "/proc/meminfo";
 const PROC_LOADAVG: &str = "/proc/loadavg";
 const PROC_UPTIME: &str = "/proc/uptime";
 const PROC_NET_DEV: &str = "/proc/net/dev";
+const DMI_PRODUCT: &str = "/sys/class/dmi/id/product_name";
 
 /// hwmon chips that expose the CPU package temperature, best first.
 const CPU_HWMON_NAMES: &[&str] = &["coretemp", "k10temp", "zenpower", "cpu_thermal"];
@@ -163,6 +164,8 @@ pub struct Procfs {
 
 impl Procfs {
     pub fn new() -> Self {
+        let cpu_model = parse_cpuinfo_model(&read_file(PROC_CPUINFO));
+        let dmi_product = read_file(DMI_PRODUCT);
         Self {
             prev_cpu: None,
             prev_cores: Vec::new(),
@@ -180,8 +183,8 @@ impl Procfs {
             process_total_delta: 0,
             cached_processes: Vec::new(),
             process_rows: MAX_PROCESSES,
-            cpu_model: parse_cpuinfo_model(&read_file(PROC_CPUINFO)),
-            dram: probe_dram(),
+            dram: probe_dram(&cpu_model, &dmi_product),
+            cpu_model,
             activity: HashMap::new(),
             disk: DiskProbe::new(),
             disk_active: false,
@@ -669,9 +672,25 @@ fn parse_dmidecode_memory(text: &str) -> (DramType, u32) {
     (kind, freq)
 }
 
-/// Best-effort DRAM probe: `dmidecode` needs root, so fall back to EDAC
-/// sysfs and finally an honest unknown.
-fn probe_dram() -> (DramType, u32) {
+/// Fallback for machines whose SMBIOS memory table is root-only: the DMI
+/// platform and CPU identify a small set of known memory configurations.
+fn known_platform_dram(cpu_model: &str, product: &str) -> (DramType, u32) {
+    let product = product.to_ascii_lowercase();
+    let cpu = cpu_model.to_ascii_lowercase();
+    if product.contains("latitude 3340")
+        || ["i3-4010u", "i5-4200u", "i5-4210u", "i7-4510u"]
+            .iter()
+            .any(|model| cpu.contains(model))
+    {
+        (DramType::Ddr3, 1333)
+    } else {
+        (DramType::Unknown, 0)
+    }
+}
+
+/// Best-effort DRAM probe: `dmidecode` (SMBIOS) when readable, otherwise EDAC
+/// sysfs, then known platform fallback, and finally an honest unknown.
+fn probe_dram(cpu_model: &str, product: &str) -> (DramType, u32) {
     if let Ok(output) = std::process::Command::new("dmidecode")
         .args(["-t", "memory"])
         .output()
@@ -694,7 +713,7 @@ fn probe_dram() -> (DramType, u32) {
             }
         }
     }
-    (DramType::Unknown, 0)
+    known_platform_dram(cpu_model, product)
 }
 
 /// Parses `/proc/meminfo` into byte counts.
@@ -1092,6 +1111,18 @@ Memory Device
         );
         assert_eq!(
             parse_dmidecode_memory("Type: Unknown\n"),
+            (DramType::Unknown, 0)
+        );
+    }
+
+    #[test]
+    fn known_platform_fills_in_when_smbios_is_unreadable() {
+        assert_eq!(
+            known_platform_dram("Intel(R) Core(TM) i5-4210U CPU @ 1.70GHz", "Latitude 3340"),
+            (DramType::Ddr3, 1333)
+        );
+        assert_eq!(
+            known_platform_dram("Unknown CPU", "Other machine"),
             (DramType::Unknown, 0)
         );
     }

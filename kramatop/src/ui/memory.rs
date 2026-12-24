@@ -19,6 +19,12 @@ const UNITS: [&str; 5] = ["B", "K", "M", "G", "T"];
 const RING_WIDTH: u16 = 22;
 const RING_HEIGHT: u16 = 8;
 
+/// Semantic, widely separated hues so used/available/cached never read as
+/// variations of the same pastel color.
+const COLOR_USED: Color = Color::Rgb(239, 94, 100);
+const COLOR_AVAIL: Color = Color::Rgb(72, 209, 155);
+const COLOR_CACHE: Color = Color::Rgb(151, 117, 235);
+
 /// Rows in the hardware detail block (DRAM, Freq, Size, Usage, Swap).
 const DETAIL_ROWS: u16 = 5;
 
@@ -328,17 +334,17 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
             let ram_slices = [
                 Slice {
                     weight: used,
-                    color: theme.accent,
+                    color: COLOR_USED,
                     legend: legend_line("Used", memory.used),
                 },
                 Slice {
                     weight: available,
-                    color: theme.muted,
+                    color: COLOR_AVAIL,
                     legend: legend_line("Avail", avail_bytes),
                 },
                 Slice {
                     weight: cached,
-                    color: theme.secondary,
+                    color: COLOR_CACHE,
                     legend: legend_line("Cache", cached_bytes),
                 },
             ];
@@ -355,12 +361,12 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
                 vec![
                     Slice {
                         weight: swap_used,
-                        color: theme.accent,
+                        color: COLOR_USED,
                         legend: legend_line("Used", memory.swap_used),
                     },
                     Slice {
                         weight: (1.0 - swap_used).max(0.0),
-                        color: theme.muted,
+                        color: COLOR_AVAIL,
                         legend: legend_line(
                             "Avail",
                             memory.swap_total.saturating_sub(memory.swap_used),
@@ -468,17 +474,17 @@ mod tests {
         let slices = [
             Slice {
                 weight: 0.5,
-                color: theme.accent,
+                color: COLOR_USED,
                 legend: small("Used"),
             },
             Slice {
                 weight: 0.3,
-                color: theme.muted,
+                color: COLOR_AVAIL,
                 legend: small("Avail"),
             },
             Slice {
                 weight: 0.2,
-                color: theme.secondary,
+                color: COLOR_CACHE,
                 legend: small("Cache"),
             },
         ];
@@ -494,7 +500,7 @@ mod tests {
                 assert_eq!(buf[(x, y)].symbol(), " ", "ring carries no glyph");
                 let bg = buf[(x, y)].bg;
                 assert!(
-                    bg == theme.accent || bg == theme.muted || bg == theme.secondary,
+                    bg == COLOR_USED || bg == COLOR_AVAIL || bg == COLOR_CACHE,
                     "ring cell ({x},{y}) has {bg:?}"
                 );
                 seen.insert(format!("{bg:?}"));
