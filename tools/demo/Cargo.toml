@@ -1,0 +1,22 @@
+[package]
+name = "kramatop-demo"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Headless demo recorder and named workload generator for kramatop."
+
+[[bin]]
+name = "demo-load"
+path = "src/load.rs"
+
+[[bin]]
+name = "demo-record"
+path = "src/record.rs"
+
+[dependencies]
+ab_glyph = "0.2"
+image = { version = "0.25", default-features = false, features = ["png"] }
+unicode-width = "0.2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

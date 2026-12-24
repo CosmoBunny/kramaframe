@@ -4,6 +4,7 @@ members = [
     "examples/nostd",
     "kramatop",
     "kramaviz",
+    "tools/demo",
 ]
 
 [package]

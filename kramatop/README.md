@@ -216,3 +216,21 @@ kramatop/
 │       └── help.rs      # animated help overlay
 └── Cargo.toml
 ```
+
+## Demo recordings
+
+`tools/demo` contains a headless recorder that drives detached `tmux` sessions
+with real key actions, rasterizes their ANSI panes with a Nerd Font onto a
+clean dark canvas, draws an animated caption bar below the terminal and encodes
+MP4 + GIF with `ffmpeg`. No host terminal or desktop appears in the output.
+
+```sh
+cargo build --release -p kramatop -p kramatop-demo
+./target/release/demo-record --mode both --out assets/demo
+```
+
+`--mode solo` renders the key-action walkthrough, `--mode compare` renders a
+split `kramatop` / `btop` comparison, and `--mode preview` writes sample PNG
+frames only. A companion `demo-load` binary spawns named dummy workloads
+(`kramademo_cpu1`, `kramademo_cpu2`, `kramademo_mem1`, `kramademo_focus`) via
+`prctl(PR_SET_NAME)` so both monitors show the same rows.
