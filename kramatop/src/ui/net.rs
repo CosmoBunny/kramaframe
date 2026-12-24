@@ -168,6 +168,8 @@ fn draw_rows(
 }
 
 /// Mirrored upload/download history: ↑ tx grows up, ↓ rx hangs down.
+/// Zero traffic is drawn as a continuous `▁` / `▔` baseline so the plot never
+/// looks empty, and higher rates raise the bars from that floor.
 fn draw_interface_graph(
     buf: &mut Buffer,
     area: Rect,
@@ -178,8 +180,14 @@ fn draw_interface_graph(
         return;
     }
     let (top, bottom) = halves(area);
-    if let Some(track) = track {
-        if top.height > 0 {
+    if top.height > 0 {
+        let baseline = crate::theme::blend(theme.background, theme.accent, 0.35);
+        for x in top.x..top.right() {
+            let cell = &mut buf[(x, top.bottom() - 1)];
+            cell.set_symbol("▁");
+            cell.set_style(Style::default().fg(baseline));
+        }
+        if let Some(track) = track {
             let columns = cell_columns(&track.tx, top, GraphStyle::Eighths);
             graph::render_ranged(
                 buf,
@@ -190,9 +198,16 @@ fn draw_interface_graph(
                 GraphStyle::Eighths,
                 false,
             );
-            clear_lowest(buf, top);
         }
-        if bottom.height > 0 {
+    }
+    if bottom.height > 0 {
+        let baseline = crate::theme::blend(theme.background, theme.secondary, 0.35);
+        for x in bottom.x..bottom.right() {
+            let cell = &mut buf[(x, bottom.y)];
+            cell.set_symbol("▔");
+            cell.set_style(Style::default().fg(baseline));
+        }
+        if let Some(track) = track {
             let columns = cell_columns(&track.rx, bottom, GraphStyle::Eighths);
             graph::render_ranged(
                 buf,
@@ -203,19 +218,6 @@ fn draw_interface_graph(
                 GraphStyle::Eighths,
                 true,
             );
-            clear_lowest(buf, bottom);
-        }
-    }
-}
-
-/// The shallowest eighth (`▁` / `▔`) reads as idle noise, not traffic.
-fn clear_lowest(buf: &mut Buffer, area: Rect) {
-    for y in area.y..area.bottom() {
-        for x in area.x..area.right() {
-            let cell = &mut buf[(x, y)];
-            if cell.symbol() == "▁" || cell.symbol() == "▔" {
-                cell.set_symbol(" ");
-            }
         }
     }
 }
@@ -410,15 +412,19 @@ mod tests {
     }
 
     #[test]
-    fn lowest_eighth_glyphs_are_cleared() {
-        let mut buf = Buffer::empty(Rect::new(0, 0, 3, 2));
-        buf[(0, 0)].set_symbol("▁");
-        buf[(1, 0)].set_symbol("▄");
-        buf[(2, 1)].set_symbol("▔");
-        clear_lowest(&mut buf, Rect::new(0, 0, 3, 2));
-        assert_eq!(buf[(0, 0)].symbol(), " ");
-        assert_eq!(buf[(1, 0)].symbol(), "▄");
-        assert_eq!(buf[(2, 1)].symbol(), " ");
+    fn zero_traffic_draws_a_full_width_baseline() {
+        let theme = &crate::theme::THEMES[0];
+        let track = crate::history::NetTrack {
+            name: "lo".into(),
+            ..crate::history::NetTrack::default()
+        };
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 8));
+        draw_interface_graph(&mut buf, Rect::new(0, 0, 20, 8), Some(&track), theme);
+        let (top, bottom) = halves(Rect::new(0, 0, 20, 8));
+        for x in 0..20 {
+            assert_eq!(buf[(x, top.bottom() - 1)].symbol(), "▁");
+            assert_eq!(buf[(x, bottom.y)].symbol(), "▔");
+        }
     }
 
     #[test]

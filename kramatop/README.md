@@ -158,7 +158,8 @@ The NET detail view uses the same scrolling graph-row style as the process
 monitor: up to four interfaces are ordered by cumulative download + upload
 bytes (most used first) and stacked with shared `├…┤` dividers, each with an
 upload (↑, upper half) and download (↓, lower half) history graph on a fixed
-1 MB/s scale (shallowest `▁` / `▔` levels read as zero). The compact centered
+1 MB/s scale, with `▁` / `▔` as the zero-traffic baseline across the full width.
+The compact centered
 sidebar names the interface (`[wlp3s0]`), lists cumulative `↓` / `↑` totals
 inside the box and carries the live rates (`↑ 6MB/s | ↓ 2MB/s`) on its bottom
 border. `[graph]` still toggles the
