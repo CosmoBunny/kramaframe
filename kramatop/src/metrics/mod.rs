@@ -124,6 +124,8 @@ pub struct ProcessInfo {
     pub state: char,
     /// Number of threads in the process.
     pub threads: u32,
+    /// Executable path resolved from `/proc/<pid>/exe`, when readable.
+    pub exe: String,
     /// Recent activity levels (`0..=7`, oldest first) for the state sparkline.
     pub activity: [u8; 5],
 }

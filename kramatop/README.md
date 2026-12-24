@@ -119,7 +119,9 @@ dividers that tee into the panel border (no extra box inside the panel). Each
 row has a CPU/RAM graph (CPU grows upward, resident memory hangs downward,
 history scrolling right to left on a shared scale so processes compare against
 each other) and a compact sidebar vertically centered like the CPU thread box,
-carrying the process name, thread count, usage (`n%` and memory) and PID. Rows
+carrying the process name, thread count, usage (`n%` and memory) and PID. The
+empty margin above or below the sidebar carries the executable path resolved
+from `/proc/<pid>/exe`, wrapped on `/` boundaries. Rows
 keep their core fields when short; a `[n of m]` marker on the bottom border
 shows when not every selection fits. Rings only appear when at
 least one full graph row still fits below them. `↑`/`↓` still move the process

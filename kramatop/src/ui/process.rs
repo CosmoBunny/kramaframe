@@ -350,6 +350,7 @@ mod tests {
             memory,
             state,
             threads: 1,
+            exe: format!("/usr/bin/{name}"),
             activity: [0, 1, 2, 3, 4],
         }
     }

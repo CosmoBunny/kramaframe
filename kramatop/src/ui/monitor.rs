@@ -529,6 +529,18 @@ fn draw_sidebar(
     let bottom = top + box_height - 1;
     let border = Style::default().fg(border_color);
 
+    draw_exe_path(
+        buf,
+        x + 1,
+        area.right().saturating_sub(1),
+        area.y,
+        area.bottom(),
+        top,
+        bottom,
+        &process.exe,
+        theme,
+    );
+
     // Top border: `┌[name]───┤` into the panel's right border.
     put(buf, x, top, "┌", border);
     let mut label = SmallStr::<32>::new();
@@ -594,6 +606,72 @@ fn draw_sidebar(
     }
 }
 
+/// Fills the empty margin above or below the compact sidebar with the
+/// process's executable path, wrapped on `/` boundaries.
+#[allow(clippy::too_many_arguments)]
+fn draw_exe_path(
+    buf: &mut Buffer,
+    x: u16,
+    right: u16,
+    area_top: u16,
+    area_bottom: u16,
+    box_top: u16,
+    box_bottom: u16,
+    exe: &str,
+    theme: &Theme,
+) {
+    if exe.is_empty() || x >= right {
+        return;
+    }
+    let width = (right - x) as usize;
+    let above = box_top.saturating_sub(area_top) as usize;
+    let below = area_bottom.saturating_sub(box_bottom + 1) as usize;
+    let max_lines = above.max(below);
+    if max_lines == 0 || width == 0 {
+        return;
+    }
+    let lines = wrap_path(exe, width, max_lines);
+    let y = if above >= lines.len() {
+        box_top - lines.len() as u16
+    } else {
+        box_bottom + 1
+    };
+    for (index, line) in lines.iter().enumerate() {
+        let row = y + index as u16;
+        for cell in x..right {
+            put(buf, cell, row, " ", Style::default());
+        }
+        buf.set_stringn(x, row, line, width, Style::default().fg(theme.muted));
+    }
+}
+
+/// Wraps `path` into at most `max_lines` slices of `width` chars, preferring
+/// a break just after `/` so path segments stay readable.
+fn wrap_path(path: &str, width: usize, max_lines: usize) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let mut rest = path;
+    while !rest.is_empty() && lines.len() < max_lines {
+        if rest.chars().count() <= width {
+            lines.push(rest);
+            break;
+        }
+        let cut = rest
+            .char_indices()
+            .nth(width)
+            .map(|(index, _)| index)
+            .unwrap_or(rest.len());
+        let window = &rest[..cut];
+        let split = window
+            .rfind('/')
+            .filter(|&index| index > 0)
+            .map(|index| index + 1)
+            .unwrap_or(cut);
+        lines.push(&rest[..split]);
+        rest = &rest[split..];
+    }
+    lines
+}
+
 fn put(buf: &mut Buffer, x: u16, y: u16, text: &str, style: Style) {
     if x < buf.area.right() && y < buf.area.bottom() {
         buf.set_string(x, y, text, style);
@@ -644,6 +722,7 @@ mod tests {
             memory: 128 * 1024 * 1024,
             state: 'R',
             threads: 4,
+            exe: format!("/usr/bin/{name}"),
             activity: [0; 5],
         }
     }
@@ -796,6 +875,24 @@ mod tests {
         assert!(text.contains("[1]"), "{text}");
         assert!(text.contains("Thread 4"), "{text}");
         assert!(text.contains("├"), "shared dividers missing: {text}");
+    }
+
+    #[test]
+    fn sidebar_fills_empty_margin_with_executable_path() {
+        let theme = &crate::theme::THEMES[0];
+        let process = ProcessInfo {
+            exe: "/usr/local/bin/custom/bench_worker".into(),
+            ..process(42, "bench", 15.0)
+        };
+        let color = selection_colors(&[&process], theme)[0];
+        let area = Rect::new(0, 0, 30, 12);
+        let mut buf = Buffer::empty(area);
+        draw_sidebar(&mut buf, 8, area, &process, color, theme, theme.dim);
+        let text: String = buf.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(text.contains("/usr/local/bin/"), "{text}");
+        assert!(text.contains("custom/bench_worker"), "{text}");
+        // Path sits above the centered box, not over its border.
+        assert_eq!(buf[(8, 4)].symbol(), "┌");
     }
 
     #[test]

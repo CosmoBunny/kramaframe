@@ -1689,6 +1689,7 @@ impl App {
             hash.u64(process.memory);
             hash.u32(process.state as u32);
             hash.str(&process.name);
+            hash.str(&process.exe);
         }
 
         hash.u32(quantize(snap.net.rx_rate, 1.0));
@@ -1968,6 +1969,7 @@ mod tests {
                     memory: 1_000 * u64::from(i + 1),
                     state: 'S',
                     threads: 2 + i,
+                    exe: format!("/usr/bin/proc{i}"),
                     activity: [0; 5],
                 })
                 .collect(),

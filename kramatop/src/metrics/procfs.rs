@@ -150,6 +150,8 @@ pub struct Procfs {
     /// Process rows to keep per sample, set by the UI (visible rows plus a
     /// scroll/search buffer, capped at `MAX_PROCESSES`).
     process_rows: usize,
+    /// Cached executable paths keyed by pid, so scanning does not re-readlink.
+    exe_cache: HashMap<u32, String>,
     /// CPU model name, read once from `/proc/cpuinfo`.
     cpu_model: String,
     /// Installed DRAM type and clock, probed once from SMBIOS/EDAC.
@@ -183,6 +185,7 @@ impl Procfs {
             process_total_delta: 0,
             cached_processes: Vec::new(),
             process_rows: MAX_PROCESSES,
+            exe_cache: HashMap::new(),
             dram: probe_dram(&cpu_model, &dmi_product),
             cpu_model,
             activity: HashMap::new(),
@@ -254,6 +257,19 @@ impl Procfs {
             self.cached_processes = self.scan_processes(delta);
         }
         self.cached_processes.clone()
+    }
+
+    /// Returns the cached executable path for `pid`, resolving it once.
+    fn cached_exe(&mut self, pid: u32) -> String {
+        if self.exe_cache.len() > 1024 {
+            self.exe_cache.clear();
+        }
+        if let Some(path) = self.exe_cache.get(&pid) {
+            return path.clone();
+        }
+        let path = read_exe(pid);
+        self.exe_cache.insert(pid, path.clone());
+        path
     }
 
     /// Samples every `/proc/<pid>` entry, converting jiffies into CPU percent.
@@ -347,6 +363,7 @@ impl Procfs {
                 memory: stat.memory,
                 state: stat.state,
                 threads: stat.threads,
+                exe: self.cached_exe(stat.pid),
                 activity: self
                     .activity
                     .get(&stat.pid)
@@ -358,6 +375,24 @@ impl Procfs {
         self.process_stats = stats;
         processes
     }
+}
+
+/// Resolves a process's executable path, falling back to its first cmdline
+/// argument when `/proc/<pid>/exe` is not readable.
+fn read_exe(pid: u32) -> String {
+    if let Ok(path) = std::fs::read_link(format!("/proc/{pid}/exe")) {
+        return path.to_string_lossy().into_owned();
+    }
+    std::fs::read(format!("/proc/{pid}/cmdline"))
+        .ok()
+        .and_then(|bytes| {
+            bytes
+                .split(|&byte| byte == 0)
+                .next()
+                .filter(|arg| !arg.is_empty())
+                .map(|arg| String::from_utf8_lossy(arg).into_owned())
+        })
+        .unwrap_or_default()
 }
 
 /// Reads `path` into `buf`, reusing its capacity so the read completes in
