@@ -23,7 +23,7 @@ use crate::ui::memory::human_bytes_compact;
 const NET_GRAPH_MAX: f32 = 1024.0 * 1024.0;
 
 /// Smallest row that still carries totals and both rates.
-const MIN_ROW_HEIGHT: u16 = 5;
+const MIN_ROW_HEIGHT: u16 = 4;
 /// Number of rows drawn at most, matching the process monitor.
 const MAX_ROWS: usize = 4;
 
@@ -106,16 +106,17 @@ fn draw_rows(
         return;
     }
 
-    // When more interfaces exist than fit, the busiest ones win.
+    // Order by cumulative bytes moved (most used first), not by momentary
+    // speed, so the rows stay stable and the heaviest interfaces are shown.
     let mut visible: Vec<&NetInterface> = interfaces.iter().collect();
-    if interfaces.len() > rows {
-        visible.sort_by(|a, b| {
-            let a = a.rx_rate + a.tx_rate;
-            let b = b.rx_rate + b.tx_rate;
-            b.total_cmp(&a)
-        });
-        visible.truncate(rows);
-    }
+    visible.sort_by(|left, right| {
+        let total_left = left.rx_total.saturating_add(left.tx_total);
+        let total_right = right.rx_total.saturating_add(right.tx_total);
+        total_right
+            .cmp(&total_left)
+            .then(left.name.cmp(&right.name))
+    });
+    visible.truncate(rows);
 
     let gaps = rows.saturating_sub(1);
     let content = available.saturating_sub(gaps);
@@ -233,7 +234,7 @@ fn draw_sidebar(
     if x + 4 >= right || area.height < 3 {
         return;
     }
-    let box_height = area.height.min(5);
+    let box_height = area.height.min(4);
     let top = area.y + area.height.saturating_sub(box_height) / 2;
     let bottom = top + box_height - 1;
     let border = Style::default().fg(border_color);
@@ -283,28 +284,27 @@ fn draw_sidebar(
             field_w,
             Style::default().fg(theme.accent),
         );
-        row += 1;
-    }
-    if row < bottom {
-        let mut rates = SmallStr::<48>::new();
-        let _ = write!(
-            rates,
-            "↑ {} | ↓ {}",
-            compact_rate(interface.tx_rate),
-            compact_rate(interface.rx_rate)
-        );
-        buf.set_stringn(
-            field_x,
-            row,
-            rates.as_str(),
-            field_w,
-            Style::default().fg(theme.muted),
-        );
     }
 
-    // Plain bottom border; the live rates are inside the box above.
+    // Bottom border carries the live rates where the monitor puts the PID.
     put(buf, x, bottom, "└", border);
-    for fill in (x + 1)..right {
+    let mut rates = SmallStr::<48>::new();
+    let _ = write!(
+        rates,
+        "↑ {} | ↓ {}",
+        compact_rate(interface.tx_rate),
+        compact_rate(interface.rx_rate)
+    );
+    let room = right.saturating_sub(x + 1) as usize;
+    let clipped = clip(rates.as_str(), room);
+    buf.set_stringn(
+        x + 1,
+        bottom,
+        clipped,
+        room,
+        Style::default().fg(theme.muted),
+    );
+    for fill in (x + 1 + clipped.chars().count() as u16)..right {
         put(buf, fill, bottom, "─", border);
     }
     put(buf, right, bottom, "┤", border);
@@ -404,8 +404,8 @@ mod tests {
         assert!(text.contains("↓ 15.0 G"), "{text}");
         assert!(text.contains("↑ 2.0 M"), "{text}");
         assert!(
-            text.contains("└────"),
-            "bottom border should be plain: {text}"
+            text.contains("└↑ 6MB/s | ↓ 2MB/s"),
+            "live rates should sit on the bottom border: {text}"
         );
     }
 
@@ -434,17 +434,34 @@ mod tests {
     }
 
     #[test]
-    fn busiest_interfaces_are_kept_when_rows_run_out() {
+    fn interfaces_are_ordered_by_cumulative_data_not_speed() {
+        let mut quiet_heavy = interface("heavy", 0.0, 0.0);
+        quiet_heavy.rx_total = 100 * 1024 * 1024;
+        let mut busy_light = interface("light", 4096.0, 4096.0);
+        busy_light.rx_total = 1024;
         let net = NetworkSnapshot {
-            interfaces: vec![
-                interface("slow0", 1.0, 0.0),
-                interface("fast0", 4096.0, 0.0),
-            ],
+            interfaces: vec![busy_light, quiet_heavy],
+            ..NetworkSnapshot::default()
+        };
+        let text = render_to_string(&app(net), 60, 16);
+        let heavy = text.find("[heavy]").expect("heavy interface");
+        let light = text.find("[light]").expect("light interface");
+        assert!(heavy < light, "most data used comes first: {text}");
+    }
+
+    #[test]
+    fn most_used_interfaces_are_kept_when_rows_run_out() {
+        let mut low_data = interface("fastspeed", 4096.0, 0.0);
+        low_data.rx_total = 1;
+        let mut high_data = interface("heavy", 0.0, 0.0);
+        high_data.rx_total = 100 * 1024 * 1024;
+        let net = NetworkSnapshot {
+            interfaces: vec![low_data, high_data],
             ..NetworkSnapshot::default()
         };
         let text = render_to_string(&app(net), 60, 9);
-        assert!(text.contains("[fast0]"), "{text}");
-        assert!(!text.contains("[slow0]"), "{text}");
+        assert!(text.contains("[heavy]"), "{text}");
+        assert!(!text.contains("[fastspeed]"), "{text}");
     }
 
     #[test]
