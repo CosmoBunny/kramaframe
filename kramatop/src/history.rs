@@ -261,6 +261,14 @@ impl ProcessTrack {
     }
 }
 
+/// One network interface's upload and download throughput history.
+#[derive(Default)]
+pub struct NetTrack {
+    pub name: String,
+    pub tx: Series,
+    pub rx: Series,
+}
+
 /// Every series the graphs draw.
 pub struct History {
     pub cpu: Series,
@@ -284,6 +292,8 @@ pub struct History {
     pub disk_used: Series,
     /// Per-process CPU and resident-memory histories for the monitor cards.
     pub process_tracks: Vec<ProcessTrack>,
+    /// Per-interface upload/download histories for the NET rows.
+    pub net_tracks: Vec<NetTrack>,
     // Axis ranges are recomputed once per push, never per frame.
     range_cpu: Range,
     range_temp: Range,
@@ -321,6 +331,7 @@ impl History {
             disk_write: Series::default(),
             disk_used: Series::default(),
             process_tracks: Vec::new(),
+            net_tracks: Vec::new(),
             range_cpu: Range::ZERO,
             range_temp: Range::ZERO,
             range_freq: Range::ZERO,
@@ -474,6 +485,47 @@ impl History {
         self.process_tracks.iter().find(|track| track.pid == pid)
     }
 
+    /// Keeps exactly the tracks for `names`, preserving the history of
+    /// interfaces that stay present and starting new ones fresh.
+    pub fn sync_net_tracks(&mut self, names: &[String]) -> bool {
+        let before: Vec<String> = self.net_tracks.iter().map(|t| t.name.clone()).collect();
+        let mut old = std::mem::take(&mut self.net_tracks);
+        let mut next = Vec::with_capacity(names.len());
+        for name in names {
+            if let Some(position) = old.iter().position(|t| t.name == *name) {
+                next.push(old.swap_remove(position));
+            } else {
+                next.push(NetTrack {
+                    name: name.clone(),
+                    ..NetTrack::default()
+                });
+            }
+        }
+        self.net_tracks = next;
+        let after: Vec<String> = self.net_tracks.iter().map(|t| t.name.clone()).collect();
+        let changed = before != after;
+        if changed {
+            self.generation = self.generation.wrapping_add(1);
+        }
+        changed
+    }
+
+    /// Records one `(tx, rx)` byte-rate sample per interface.
+    pub fn push_net_samples(&mut self, samples: &[(String, f32, f32)], now_ms: u64) {
+        for (name, tx, rx) in samples {
+            if let Some(track) = self.net_tracks.iter_mut().find(|t| t.name == *name) {
+                track.tx.push_at(*tx, now_ms);
+                track.rx.push_at(*rx, now_ms);
+            }
+        }
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// Track for one interface.
+    pub fn net_track(&self, name: &str) -> Option<&NetTrack> {
+        self.net_tracks.iter().find(|track| track.name == name)
+    }
+
     pub fn cpu_range(&self) -> Range {
         self.range_cpu
     }
@@ -574,6 +626,31 @@ mod tests {
         assert!(history.process_track(1).is_none());
         history.reset_process_tracks();
         assert!(history.process_tracks.is_empty());
+    }
+
+    #[test]
+    fn net_tracks_follow_the_interfaces() {
+        let mut history = History::new();
+        let names = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        history.sync_net_tracks(&names(&["lo", "wlp3"]));
+        history.push_net_samples(
+            &[("lo".into(), 10.0, 20.0), ("wlp3".into(), 100.0, 200.0)],
+            0,
+        );
+        history.push_net_samples(
+            &[("lo".into(), 10.0, 20.0), ("wlp3".into(), 300.0, 400.0)],
+            1000,
+        );
+        let wlp = history.net_track("wlp3").expect("wlp3 track");
+        assert_eq!(wlp.tx.len(), 2);
+        assert_eq!(wlp.rx.len(), 2);
+        assert_eq!(wlp.tx.get(1), Some(300.0));
+
+        history.sync_net_tracks(&names(&["wlp3", "lo"]));
+        assert_eq!(history.net_tracks[0].name, "wlp3");
+        assert_eq!(history.net_track("lo").unwrap().rx.len(), 2);
+        history.sync_net_tracks(&names(&["wlp3"]));
+        assert!(history.net_track("lo").is_none());
     }
 
     #[test]

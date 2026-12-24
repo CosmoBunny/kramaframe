@@ -152,6 +152,14 @@ rings is a hardware readout: `DRAM:` type and `Freq:` probed once from SMBIOS
 (`dmidecode`) or EDAC sysfs when readable, then `Size`, `Usage` and `Swap`
 formatted as `7.7G`, `6.6G (89%)` and `3.3G/12G (27%)`.
 
+The NET detail view uses the same scrolling graph-row style as the process
+monitor: up to four interfaces are stacked with shared `├…┤` dividers, each
+with an upload (↑, upper half) and download (↓, lower half) history graph on
+a shared scale and a compact centered sidebar. The sidebar names the interface
+(`[wlp3s0]`), lists cumulative `↓` / `↑` totals and carries the live rates
+(`↑ 6MB/s | ↓ 2MB/s`) on its bottom border. `[graph]` still toggles the
+full-panel aggregate network graph.
+
 The disk panel groups real mounted filesystems by whole storage device
 (`sda`, `nvme0n1`; pseudo filesystems and duplicate bind mounts are dropped),
 with the device holding `/` first, and `↑`/`↓` (or `j`/`k`) change the

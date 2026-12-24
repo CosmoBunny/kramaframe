@@ -286,8 +286,24 @@ impl App {
         if self.since_sample >= self.config.interval {
             let start = self.start_timer();
             self.snapshot = self.metrics.sample();
-            self.history
-                .push_at(&self.snapshot, self.elapsed.as_millis() as u64);
+            let now_ms = self.elapsed.as_millis() as u64;
+            self.history.push_at(&self.snapshot, now_ms);
+            let names: Vec<String> = self
+                .snapshot
+                .net
+                .interfaces
+                .iter()
+                .map(|interface| interface.name.clone())
+                .collect();
+            self.history.sync_net_tracks(&names);
+            let net_samples: Vec<(String, f32, f32)> = self
+                .snapshot
+                .net
+                .interfaces
+                .iter()
+                .map(|interface| (interface.name.clone(), interface.tx_rate, interface.rx_rate))
+                .collect();
+            self.history.push_net_samples(&net_samples, now_ms);
             if self.clamp_disk_selection() {
                 self.history.reset_disk_usage();
             }

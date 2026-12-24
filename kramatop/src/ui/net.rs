@@ -1,155 +1,324 @@
-//! Network throughput panel.
+//! Network panel: one monitor-style scrolling row per interface.
+
+use core::fmt::Write as _;
 
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
+use ratatui::style::{Color, Style};
 
 use crate::app::App;
+use crate::config::GraphStyle;
+use crate::fmt::SmallStr;
 use crate::layout::Panel;
-use crate::metrics::{NetInterface, NetworkSnapshot};
+use crate::metrics::NetInterface;
 use crate::theme::Theme;
 use crate::ui::frame;
-use crate::ui::memory::human_bytes;
+use crate::ui::graph;
+use crate::ui::graphs::{cell_columns, halves, line_from};
+use crate::ui::memory::human_bytes_compact;
 
-/// Formats a byte rate with a per-second suffix: `1536.0` -> `1.5     K/s`.
-fn human_rate(bytes_per_sec: f32) -> String {
+/// Smallest row that still carries totals and both rates.
+const MIN_ROW_HEIGHT: u16 = 4;
+/// Number of rows drawn at most, matching the process monitor.
+const MAX_ROWS: usize = 4;
+
+/// Units for compact byte rates.
+const UNITS: [&str; 5] = ["", "K", "M", "G", "T"];
+
+/// Formats a byte rate like `6MB/s`, `2MB/s` or `0B/s`.
+pub(crate) fn compact_rate(bytes_per_sec: f32) -> String {
     let bytes = if bytes_per_sec.is_finite() && bytes_per_sec > 0.0 {
         bytes_per_sec as u64
     } else {
         0
     };
-    format!("{}/s", human_bytes(bytes))
-}
-
-/// Writes `text` at `(x, y)`, clipped to `right`, and returns the next column.
-fn put(buf: &mut Buffer, x: u16, y: u16, right: u16, text: &str, style: Style) -> u16 {
-    let max = right.saturating_sub(x);
-    if max == 0 {
-        return x;
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
     }
-    let slice = match text.char_indices().nth(max as usize) {
-        Some((i, _)) => &text[..i],
-        None => text,
-    };
-    buf.set_string(x, y, slice, style);
-    x + slice.chars().count() as u16
-}
-
-/// Writes `text` right-aligned to `right`, clipped from the left when it does
-/// not fit, and returns the leftmost column it used.
-fn put_right(buf: &mut Buffer, y: u16, left: u16, right: u16, text: &str, style: Style) -> u16 {
-    let width = right.saturating_sub(left);
-    if width == 0 || text.is_empty() {
-        return right;
-    }
-    let len = text.chars().count() as u16;
-    let (slice, x) = if len > width {
-        // Keep the tail (the unit and "/s") rather than cutting it off.
-        let skip = (len - width) as usize;
-        let start = text
-            .char_indices()
-            .nth(skip)
-            .map(|(i, _)| i)
-            .unwrap_or(text.len());
-        (&text[start..], left)
+    if unit == 0 || value >= 10.0 || value.fract() == 0.0 {
+        format!("{value:.0}{}B/s", UNITS[unit])
     } else {
-        (text, right - len)
-    };
-    buf.set_string(x, y, slice, style);
-    x
+        format!("{value:.1}{}B/s", UNITS[unit])
+    }
 }
 
 pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
-    draw(
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let focused = app.focused_panel() == Panel::Net;
+    let inner = frame::render(
         f.buffer_mut(),
         area,
-        &app.snapshot().net,
-        app.focused_panel() == Panel::Net,
+        "NET",
+        focused,
         app.focus_progress(Panel::Net),
         app.action_labels(Panel::Net),
         theme,
     );
-}
-
-fn draw(
-    buf: &mut Buffer,
-    area: Rect,
-    net: &NetworkSnapshot,
-    focused: bool,
-    focus: f32,
-    actions: &[&str],
-    theme: &Theme,
-) {
-    // Never hand the frame an out-of-bounds area.
-    let area = area.intersection(buf.area);
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-
-    let inner = frame::render(buf, area, "NET", focused, focus, actions, theme);
     if inner.width == 0 || inner.height == 0 {
         return;
     }
+    let border = frame::border_color(theme, focused, app.focus_progress(Panel::Net));
+    draw_rows(
+        f.buffer_mut(),
+        inner,
+        app,
+        &app.snapshot().net.interfaces,
+        theme,
+        border,
+    );
+}
 
-    let right = inner.right();
-    let dim = Style::default().fg(theme.muted);
-    let secondary = Style::default().fg(theme.secondary);
-    let accent = Style::default().fg(theme.accent);
-
-    // Aggregate rates on the first two rows.
-    let y = inner.y;
-    put(buf, inner.x, y, right, "↓ rx", secondary);
-    put_right(buf, y, inner.x, right, &human_rate(net.rx_rate), accent);
-
-    if inner.height > 1 {
-        let y = inner.y + 1;
-        put(buf, inner.x, y, right, "↑ tx", secondary);
-        put_right(buf, y, inner.x, right, &human_rate(net.tx_rate), accent);
+/// Horizontal divider teeing into the panel's own borders.
+fn draw_divider(buf: &mut Buffer, area: Rect, y: u16, border: Color) {
+    let style = Style::default().fg(border);
+    put(buf, area.x.saturating_sub(1), y, "├", style);
+    for x in area.x..area.right() {
+        put(buf, x, y, "─", style);
     }
+    put(buf, area.right(), y, "┤", style);
+}
 
-    // One row per interface; the busiest win when there are more than fit.
-    let rows = inner.height.saturating_sub(2) as usize;
-    if rows == 0 || net.interfaces.is_empty() {
+fn draw_rows(
+    buf: &mut Buffer,
+    inner: Rect,
+    app: &App,
+    interfaces: &[NetInterface],
+    theme: &Theme,
+    border: Color,
+) {
+    if inner.width < 12 || inner.height < MIN_ROW_HEIGHT || interfaces.is_empty() {
+        return;
+    }
+    let available = inner.height as usize;
+    let fit = ((available + 1) / (MIN_ROW_HEIGHT as usize + 1)).max(1);
+    let rows = interfaces.len().min(fit).min(MAX_ROWS);
+    if rows == 0 {
         return;
     }
 
-    let mut interfaces: Vec<&NetInterface> = net.interfaces.iter().collect();
+    // When more interfaces exist than fit, the busiest ones win.
+    let mut visible: Vec<&NetInterface> = interfaces.iter().collect();
     if interfaces.len() > rows {
-        interfaces.sort_by(|a, b| {
+        visible.sort_by(|a, b| {
             let a = a.rx_rate + a.tx_rate;
             let b = b.rx_rate + b.tx_rate;
-            b.partial_cmp(&a).unwrap_or(std::cmp::Ordering::Equal)
+            b.total_cmp(&a)
         });
-        interfaces.truncate(rows);
+        visible.truncate(rows);
     }
 
-    for (row, interface) in interfaces.iter().enumerate() {
-        let y = inner.y + 2 + row as u16;
+    // Shared scales so parallel rows compare actual throughput.
+    let mut tx_max = 0.0_f32;
+    let mut rx_max = 0.0_f32;
+    for interface in &visible {
+        tx_max = tx_max.max(interface.tx_rate);
+        rx_max = rx_max.max(interface.rx_rate);
+        if let Some(track) = app.history().net_track(&interface.name) {
+            tx_max = tx_max.max(track.tx.max());
+            rx_max = rx_max.max(track.rx.max());
+        }
+    }
+    let tx_max = tx_max.max(1.0);
+    let rx_max = rx_max.max(1.0);
 
-        let rates = format!(
-            "↓ {} ↑ {}",
-            human_rate(interface.rx_rate),
-            human_rate(interface.tx_rate)
-        );
-        let rates_x = put_right(buf, y, inner.x, right, &rates, secondary);
+    let gaps = rows.saturating_sub(1);
+    let content = available.saturating_sub(gaps);
+    let base = content / rows;
+    let extra = content % rows;
 
-        // Cumulative totals sit dimmer to the left of the rates when they fit.
-        let totals = format!(
-            "{} / {}",
-            human_bytes(interface.rx_total),
-            human_bytes(interface.tx_total)
-        );
-        let totals_x = put_right(buf, y, inner.x, rates_x.saturating_sub(1), &totals, dim);
-
-        put(
+    let mut y = inner.y;
+    for (index, interface) in visible.iter().enumerate() {
+        let height = base + usize::from(index < extra);
+        if height == 0 {
+            break;
+        }
+        let row = Rect::new(inner.x, y, inner.width, height as u16);
+        let sidebar_w = (row.width / 2)
+            .clamp(18, 26)
+            .min(row.width.saturating_sub(6));
+        let sidebar_x = row.right() - sidebar_w;
+        let graph_area = Rect {
+            width: sidebar_x.saturating_sub(row.x),
+            ..row
+        };
+        draw_interface_graph(
             buf,
-            inner.x,
-            y,
-            totals_x.saturating_sub(1),
-            &interface.name,
-            accent,
+            graph_area,
+            app.history().net_track(&interface.name),
+            theme,
+            tx_max,
+            rx_max,
         );
+        draw_sidebar(buf, sidebar_x, row, interface, theme, border);
+        y += height as u16;
+        if index + 1 < rows {
+            draw_divider(buf, inner, y, border);
+            y += 1;
+        }
+    }
+
+    if interfaces.len() > rows {
+        let mut text = SmallStr::<16>::new();
+        let _ = write!(text, "[{rows} of {}]", interfaces.len());
+        let width = text.as_str().chars().count() as u16;
+        let x = inner.x + inner.width.saturating_sub(width) / 2;
+        buf.set_stringn(
+            x,
+            inner.bottom(),
+            text.as_str(),
+            width as usize,
+            Style::default().fg(theme.muted),
+        );
+    }
+}
+
+/// Mirrored upload/download history: ↑ tx grows up, ↓ rx hangs down.
+fn draw_interface_graph(
+    buf: &mut Buffer,
+    area: Rect,
+    track: Option<&crate::history::NetTrack>,
+    theme: &Theme,
+    tx_max: f32,
+    rx_max: f32,
+) {
+    if area.width < 4 || area.height == 0 {
+        return;
+    }
+    let (top, bottom) = halves(area);
+    if let Some(track) = track {
+        if top.height > 0 {
+            let columns = cell_columns(&track.tx, top, GraphStyle::Eighths);
+            graph::render_ranged(
+                buf,
+                top,
+                &[line_from(&columns, theme.accent, theme)],
+                0.0,
+                tx_max,
+                GraphStyle::Eighths,
+                false,
+            );
+        }
+        if bottom.height > 0 {
+            let columns = cell_columns(&track.rx, bottom, GraphStyle::Eighths);
+            graph::render_ranged(
+                buf,
+                bottom,
+                &[line_from(&columns, theme.secondary, theme)],
+                0.0,
+                rx_max,
+                GraphStyle::Eighths,
+                true,
+            );
+        }
+    }
+}
+
+/// Compact sidebar box centered in the row, like the CPU thread box.
+#[allow(clippy::too_many_arguments)]
+fn draw_sidebar(
+    buf: &mut Buffer,
+    x: u16,
+    area: Rect,
+    interface: &NetInterface,
+    theme: &Theme,
+    border_color: Color,
+) {
+    let right = area.right();
+    if x + 4 >= right || area.height < 3 {
+        return;
+    }
+    let box_height = area.height.min(4);
+    let top = area.y + area.height.saturating_sub(box_height) / 2;
+    let bottom = top + box_height - 1;
+    let border = Style::default().fg(border_color);
+
+    // Top border: `┌[wlp3]────┤`.
+    put(buf, x, top, "┌", border);
+    let mut label = SmallStr::<32>::new();
+    let _ = write!(label, "[{}]", interface.name);
+    let room = right.saturating_sub(x + 1) as usize;
+    let clipped = clip(label.as_str(), room);
+    buf.set_stringn(x + 1, top, clipped, room, Style::default().fg(theme.accent));
+    for fill in (x + 1 + clipped.chars().count() as u16)..right {
+        put(buf, fill, top, "─", border);
+    }
+    put(buf, right, top, "┤", border);
+
+    for y in top + 1..bottom {
+        put(buf, x, y, "│", border);
+        put(buf, right, y, "│", border);
+        for cell in x + 1..right {
+            put(buf, cell, y, " ", Style::default());
+        }
+    }
+
+    let field_x = x + 1;
+    let field_w = right.saturating_sub(field_x) as usize;
+    let mut row = top + 1;
+    if row < bottom {
+        let mut text = SmallStr::<48>::new();
+        let _ = write!(text, "↓ {}", human_bytes_compact(interface.rx_total));
+        buf.set_stringn(
+            field_x,
+            row,
+            text.as_str(),
+            field_w,
+            Style::default().fg(theme.secondary),
+        );
+        row += 1;
+    }
+    if row < bottom {
+        let mut text = SmallStr::<48>::new();
+        let _ = write!(text, "↑ {}", human_bytes_compact(interface.tx_total));
+        buf.set_stringn(
+            field_x,
+            row,
+            text.as_str(),
+            field_w,
+            Style::default().fg(theme.accent),
+        );
+    }
+
+    // Bottom border carries the live rates where the monitor puts the PID.
+    put(buf, x, bottom, "└", border);
+    let mut rates = SmallStr::<48>::new();
+    let _ = write!(
+        rates,
+        "↑ {} | ↓ {}",
+        compact_rate(interface.tx_rate),
+        compact_rate(interface.rx_rate)
+    );
+    let room = right.saturating_sub(x + 1) as usize;
+    let clipped = clip(rates.as_str(), room);
+    buf.set_stringn(
+        x + 1,
+        bottom,
+        clipped,
+        room,
+        Style::default().fg(theme.muted),
+    );
+    for fill in (x + 1 + clipped.chars().count() as u16)..right {
+        put(buf, fill, bottom, "─", border);
+    }
+    put(buf, right, bottom, "┤", border);
+}
+
+fn put(buf: &mut Buffer, x: u16, y: u16, text: &str, style: Style) {
+    if x < buf.area.right() && y < buf.area.bottom() {
+        buf.set_string(x, y, text, style);
+    }
+}
+
+fn clip(text: &str, width: usize) -> &str {
+    match text.char_indices().nth(width) {
+        Some((index, _)) => &text[..index],
+        None => text,
     }
 }
 
@@ -160,7 +329,7 @@ mod tests {
     use ratatui::backend::TestBackend;
 
     use crate::config::Config;
-    use crate::metrics::{Metrics, SystemSnapshot};
+    use crate::metrics::{Metrics, NetworkSnapshot, SystemSnapshot};
 
     struct FixedNet(NetworkSnapshot);
 
@@ -194,41 +363,57 @@ mod tests {
     fn interface(name: &str, rx_rate: f32, tx_rate: f32) -> NetInterface {
         NetInterface {
             name: name.to_string(),
-            rx_total: 2 * 1024,
-            tx_total: 1024,
+            rx_total: 15 * 1024 * 1024 * 1024,
+            tx_total: 2 * 1024 * 1024,
             rx_rate,
             tx_rate,
         }
     }
 
     #[test]
-    fn rate_formatter_appends_per_second() {
-        assert_eq!(human_rate(0.0), "0.0     B/s");
-        assert_eq!(human_rate(1024.0), "1.0     K/s");
-        assert_eq!(human_rate(1536.0), "1.5     K/s");
-        assert_eq!(human_rate(f32::NAN), "0.0     B/s");
-        assert_eq!(human_rate(-4.0), "0.0     B/s");
+    fn rate_formatter_is_compact() {
+        assert_eq!(compact_rate(0.0), "0B/s");
+        assert_eq!(compact_rate(1024.0), "1KB/s");
+        assert_eq!(compact_rate(6.0 * 1024.0 * 1024.0), "6MB/s");
+        assert_eq!(compact_rate(2.5 * 1024.0 * 1024.0), "2.5MB/s");
+        assert_eq!(compact_rate(f32::NAN), "0B/s");
+        assert_eq!(compact_rate(-4.0), "0B/s");
     }
 
     #[test]
     fn empty_snapshot_renders_without_panic() {
-        let text = render_to_string(&app(NetworkSnapshot::default()), 40, 8);
+        let text = render_to_string(&app(NetworkSnapshot::default()), 60, 20);
         assert!(text.contains("NET"));
-        assert!(text.contains("rx"));
-        assert!(text.contains("tx"));
     }
 
     #[test]
-    fn populated_snapshot_shows_interface_and_rates() {
+    fn populated_snapshot_shows_interface_row_and_rates() {
         let net = NetworkSnapshot {
-            interfaces: vec![interface("eth0", 1536.0, 512.0)],
-            rx_rate: 1536.0,
-            tx_rate: 512.0,
+            interfaces: vec![interface(
+                "wlp3",
+                2.0 * 1024.0 * 1024.0,
+                6.0 * 1024.0 * 1024.0,
+            )],
+            rx_rate: 2.0 * 1024.0 * 1024.0,
+            tx_rate: 6.0 * 1024.0 * 1024.0,
         };
-        let text = render_to_string(&app(net), 60, 10);
-        assert!(text.contains("eth0"));
-        assert!(text.contains("1.5     K/s"));
-        assert!(text.contains("512.0   B/s"));
+        let text = render_to_string(&app(net), 60, 16);
+        assert!(text.contains("[wlp3]"), "{text}");
+        assert!(text.contains("↑ 6MB/s | ↓ 2MB/s"), "{text}");
+        assert!(text.contains("↓ 15.0 G"), "{text}");
+        assert!(text.contains("↑ 2.0 M"), "{text}");
+    }
+
+    #[test]
+    fn multiple_rows_share_dividers() {
+        let net = NetworkSnapshot {
+            interfaces: vec![interface("wlp3", 2048.0, 1024.0), interface("lo", 0.0, 0.0)],
+            ..NetworkSnapshot::default()
+        };
+        let text = render_to_string(&app(net), 60, 16);
+        assert!(text.contains("[wlp3]"), "{text}");
+        assert!(text.contains("[lo]"), "{text}");
+        assert!(text.contains("├"), "shared dividers expected: {text}");
     }
 
     #[test]
@@ -240,14 +425,13 @@ mod tests {
             ],
             ..NetworkSnapshot::default()
         };
-        // Bordered height 5 leaves three inner rows: two aggregate + one iface.
-        let text = render_to_string(&app(net), 60, 5);
-        assert!(text.contains("fast0"));
-        assert!(!text.contains("slow0"));
+        let text = render_to_string(&app(net), 60, 9);
+        assert!(text.contains("[fast0]"), "{text}");
+        assert!(!text.contains("[slow0]"), "{text}");
     }
 
     #[test]
-    fn tiny_area_renders_without_panic() {
+    fn tiny_areas_render_without_panic() {
         let net = NetworkSnapshot {
             interfaces: vec![interface("eth0", 1536.0, 512.0)],
             rx_rate: 1536.0,
