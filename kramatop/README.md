@@ -78,8 +78,9 @@ focus moves elsewhere; its border uses the accent color.
 Each panel box carries its title, an `[X]` close button top-right and a
 contextual `[action]` button bottom-right.
 
-CPU, RAM/swap/cache and GPU bars ease from the previous sample to the new one
-over one refresh interval, so their transition speed follows `-`/`+`
+CPU and GPU bars plus the RAM/swap/cache pie regions ease from the previous
+sample to the new one over one refresh interval, so their transition speed
+follows `-`/`+`
 (100 ms to 5 s). Blocks use eighth-step glyphs (`█▉▊▋▌▍▎▏`) for smooth fills,
 and labels are eased from the same values so numbers and bars stay in sync.
 Graph panels auto-range from the retained history: the left axis shows the
@@ -142,6 +143,14 @@ shows the short CPU model and clock speed (`[i5-4210U @ 2.70 GHz]`) on the
 left and a `[freq]` button on the right (the CPU graph has no `[detail]`
 button); `f` swaps the upper graph between CPU usage and clock speed while the
 lower temperature graph stays in place.
+
+The RAM panel has no graph/detail toggle. It shows two solid-background pie
+rings side by side: physical memory split into used, available and cached
+regions, and swap split into used and available regions (or a muted `No swap`
+placeholder). Each ring carries a colour-coded legend in its hole. Below the
+rings is a hardware readout: `DRAM:` type and `Freq:` probed once from SMBIOS
+(`dmidecode`) or EDAC sysfs when readable, then `Size`, `Usage` and `Swap`
+formatted as `7.7G`, `6.6G (89%)` and `3.3G/12G (27%)`.
 
 The disk panel groups real mounted filesystems by whole storage device
 (`sda`, `nvme0n1`; pseudo filesystems and duplicate bind mounts are dropped),

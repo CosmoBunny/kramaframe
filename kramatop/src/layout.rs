@@ -65,13 +65,14 @@ impl Panel {
         MENU_PANELS.get(index).copied()
     }
 
-    /// Whether `panel` can be drawn in `mode`. The process table is detail
-    /// only and the CPU panel is graph only.
+    /// Whether `panel` can be drawn in `mode`. The process table, RAM gauge
+    /// and monitor are detail only; the CPU panel is graph only.
     pub fn supports_mode(self, mode: Mode) -> bool {
         !matches!(
             (self, mode),
             (Panel::Process, Mode::Graph)
                 | (Panel::Cpu, Mode::Detail)
+                | (Panel::Ram, Mode::Graph)
                 | (Panel::Monitor, Mode::Graph)
         )
     }
@@ -79,7 +80,7 @@ impl Panel {
     /// The only mode a single-mode panel supports.
     pub fn only_mode(self) -> Option<Mode> {
         match self {
-            Panel::Process | Panel::Monitor => Some(Mode::Detail),
+            Panel::Process | Panel::Ram | Panel::Monitor => Some(Mode::Detail),
             Panel::Cpu => Some(Mode::Graph),
             _ => None,
         }
@@ -270,14 +271,12 @@ mod tests {
     #[test]
     fn toggling_switches_modes_and_hides() {
         let mut set = PanelSet::default();
-        // CPU is graph-only and RAM supports both modes.
+        // CPU is graph-only and RAM is detail-only now.
         assert_eq!(set.mode(Panel::Cpu), Some(Mode::Graph));
         assert_eq!(set.mode(Panel::Ram), Some(Mode::Detail));
         set.toggle(Panel::Ram, Mode::Graph);
-        assert_eq!(set.mode(Panel::Ram), Some(Mode::Graph));
+        assert_eq!(set.mode(Panel::Ram), None, "graph request clamps and hides");
         set.toggle(Panel::Ram, Mode::Graph);
-        assert_eq!(set.mode(Panel::Ram), None);
-        set.toggle(Panel::Ram, Mode::Detail);
         assert_eq!(set.mode(Panel::Ram), Some(Mode::Detail));
 
         // CPU clamps detail to graph and hides on the second press.

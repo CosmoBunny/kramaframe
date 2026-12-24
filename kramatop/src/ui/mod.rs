@@ -64,10 +64,7 @@ fn draw_panel(f: &mut Frame, app: &App, panel: Panel) {
         (Panel::Cpu, Some(Mode::Graph)) => {
             graphs::render(f, app, rect, &theme, graphs::GraphKind::Cpu)
         }
-        (Panel::Ram, Some(Mode::Detail)) => memory::render(f, app, rect, &theme),
-        (Panel::Ram, Some(Mode::Graph)) => {
-            graphs::render(f, app, rect, &theme, graphs::GraphKind::Ram)
-        }
+        (Panel::Ram, _) => memory::render(f, app, rect, &theme),
         (Panel::Disk, Some(Mode::Detail)) => disk::render(f, app, rect, &theme),
         (Panel::Disk, Some(Mode::Graph)) => {
             graphs::render(f, app, rect, &theme, graphs::GraphKind::Disk)

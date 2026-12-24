@@ -115,9 +115,6 @@ impl Default for Series {
 /// Lowest network scale, so an idle link does not turn noise into mountains.
 pub const NET_FLOOR: f32 = 1024.0;
 
-/// Bytes in one gibibyte, for the cached-memory axis.
-const GIB: f32 = 1024.0 * 1024.0 * 1024.0;
-
 /// Smallest span of a percentage axis.
 const MIN_PERCENT_SPAN: f32 = 10.0;
 
@@ -287,14 +284,10 @@ pub struct History {
     pub disk_used: Series,
     /// Per-process CPU and resident-memory histories for the monitor cards.
     pub process_tracks: Vec<ProcessTrack>,
-    /// Total memory, needed to turn the cached ratio into a gibibyte range.
-    ram_total: u64,
     // Axis ranges are recomputed once per push, never per frame.
     range_cpu: Range,
     range_temp: Range,
     range_freq: Range,
-    range_ram: Range,
-    range_cached: Range,
     range_net: Range,
     range_gpu: Range,
     range_disk_io: Range,
@@ -328,12 +321,9 @@ impl History {
             disk_write: Series::default(),
             disk_used: Series::default(),
             process_tracks: Vec::new(),
-            ram_total: 0,
             range_cpu: Range::ZERO,
             range_temp: Range::ZERO,
             range_freq: Range::ZERO,
-            range_ram: Range::ZERO,
-            range_cached: Range::ZERO,
             range_net: Range::ZERO,
             range_gpu: Range::ZERO,
             range_disk_io: Range::ZERO,
@@ -375,7 +365,6 @@ impl History {
         }
 
         let memory = snapshot.memory;
-        self.ram_total = memory.total;
         self.ram.push_at(ratio(memory.used, memory.total), now_ms);
         self.ram_cached
             .push_at(ratio(memory.cached, memory.total), now_ms);
@@ -396,7 +385,6 @@ impl History {
     /// ring buffers to find an axis bound.
     fn recompute_ranges(&mut self) {
         self.range_cpu = percent_range(&self.cpu);
-        self.range_ram = percent_range(&self.ram);
         self.range_gpu = percent_range(&self.gpu);
 
         let temp = Range::around(
@@ -409,12 +397,6 @@ impl History {
 
         self.range_freq =
             Range::around(self.cpu_freq.min(), self.cpu_freq.max(), 100.0).clamp(0.0, 100_000.0);
-
-        let total_gib = self.ram_total as f32 / GIB;
-        let cached_min = self.ram_cached.min() * total_gib;
-        let cached_max = self.ram_cached.max() * total_gib;
-        let cached_span = (cached_max * 0.1).max(0.5);
-        self.range_cached = Range::around(cached_min, cached_max, cached_span).clamp(0.0, f32::MAX);
 
         self.range_net = Range {
             min: 0.0,
@@ -506,15 +488,6 @@ impl History {
         self.range_freq
     }
 
-    pub fn ram_range(&self) -> Range {
-        self.range_ram
-    }
-
-    /// Page-cache range in gibibytes.
-    pub fn cached_range(&self) -> Range {
-        self.range_cached
-    }
-
     /// Network range in bytes per second.
     pub fn net_range(&self) -> Range {
         self.range_net
@@ -532,11 +505,6 @@ impl History {
     /// Disk usage range in percent.
     pub fn disk_used_range(&self) -> Range {
         self.range_disk_used
-    }
-
-    /// Total memory in bytes, for converting cached fractions to gibibytes.
-    pub fn ram_total(&self) -> u64 {
-        self.ram_total
     }
 
     /// Reads a cached plot for `key`, if the ring still holds it.
@@ -697,6 +665,7 @@ mod tests {
                 swap_total: 10,
                 swap_used: 5,
                 cached: 0,
+                ..crate::metrics::MemorySnapshot::default()
             },
             ..SystemSnapshot::default()
         };
@@ -777,6 +746,7 @@ mod tests {
                 cached: 4 * gib,
                 swap_total: 2 * gib,
                 swap_used: gib,
+                ..crate::metrics::MemorySnapshot::default()
             },
             net: crate::metrics::NetworkSnapshot {
                 rx_rate: 2048.0,
@@ -797,10 +767,10 @@ mod tests {
         assert!(history.cpu_range().max <= 100.0);
         assert!(history.temp_range().min <= 50.0);
         assert!(history.temp_range().max >= 50.0);
-        assert!(history.ram_range().max >= 50.0);
-        // 4 GiB cached out of 16 GiB lands inside the cached axis.
-        let cached = history.cached_range();
-        assert!(cached.min <= 4.0 && cached.max >= 4.0);
+        let last = history.ram.len().saturating_sub(1);
+        assert!(history.ram.get(last).unwrap_or(0.0) >= 0.5);
+        // 4 GiB cached out of 16 GiB is a quarter of RAM.
+        assert!((history.ram_cached.get(last).unwrap_or(0.0) - 0.25).abs() < 0.001);
         assert!(history.net_range().max >= 2048.0);
         assert!(history.gpu_range().max >= 40.0);
     }

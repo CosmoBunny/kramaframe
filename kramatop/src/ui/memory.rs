@@ -1,8 +1,7 @@
-//! RAM and swap bars.
+//! RAM panel: physical memory and swap pie charts with a hardware detail block.
 
-use core::fmt;
+use core::fmt::{self, Write as _};
 
-use super::bar;
 use crate::app::App;
 use crate::fmt::SmallStr;
 use crate::layout::Panel;
@@ -15,6 +14,13 @@ use ratatui::style::{Color, Style};
 
 /// Binary unit suffixes, from bytes to gibibytes.
 const UNITS: [&str; 5] = ["B", "K", "M", "G", "T"];
+
+/// Preferred width and height of one pie ring.
+const RING_WIDTH: u16 = 22;
+const RING_HEIGHT: u16 = 8;
+
+/// Rows in the hardware detail block (DRAM, Freq, Size, Usage, Swap).
+const DETAIL_ROWS: u16 = 5;
 
 /// Writes a byte count with binary units: `1024` -> `1.0     K`.
 pub(crate) fn write_human_bytes<W: fmt::Write>(out: &mut W, bytes: u64) -> fmt::Result {
@@ -46,80 +52,241 @@ pub(crate) fn human_bytes(bytes: u64) -> String {
     out
 }
 
-/// Writes the label of one RAM/swap/cache bar with an eased percentage.
-fn write_entry_label<W: fmt::Write>(
-    out: &mut W,
-    name: &str,
-    used: u64,
-    total: u64,
-    value: f32,
-) -> fmt::Result {
-    out.write_str(name)?;
-    out.write_str(" ")?;
-    write_human_bytes(out, used)?;
-    out.write_str(" / ")?;
-    write_human_bytes(out, total)?;
-    write!(out, " ({}%)", crate::bars::percent(value))
+/// Short unit-suffixed size with no space: `7.7G`, `12G`, `512M`.
+fn compact_size(bytes: u64) -> String {
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 || value >= 10.0 {
+        format!("{value:.0}{}", UNITS[unit])
+    } else {
+        format!("{value:.1}{}", UNITS[unit])
+    }
 }
 
-/// Display width of an entry label, used by the frame signature.
-pub(crate) fn entry_label_len(name: &str, used: u64, total: u64, value: f32) -> usize {
-    struct Counter(usize);
-    impl fmt::Write for Counter {
-        fn write_str(&mut self, s: &str) -> fmt::Result {
-            self.0 += s.chars().count();
-            Ok(())
+/// Splits `width` cells across `weights` with the largest remainder, without
+/// reserving a minimum cell for tiny shares.
+fn allocate(width: usize, weights: &[f32]) -> Vec<usize> {
+    let mut cells = vec![0usize; weights.len()];
+    let total: f32 = weights.iter().map(|weight| weight.max(0.0)).sum();
+    if width == 0 || weights.is_empty() || total <= 0.0 {
+        return cells;
+    }
+    let exact: Vec<f32> = weights
+        .iter()
+        .map(|weight| weight.max(0.0) / total * width as f32)
+        .collect();
+    let mut used = 0;
+    for (cell, value) in cells.iter_mut().zip(&exact) {
+        *cell = value.floor() as usize;
+        used += *cell;
+    }
+    let mut order: Vec<usize> = (0..weights.len()).collect();
+    order.sort_by(|a, b| {
+        let fa = exact[*a] - exact[*a].floor();
+        let fb = exact[*b] - exact[*b].floor();
+        fb.total_cmp(&fa)
+    });
+    for index in order.into_iter().take(width.saturating_sub(used)) {
+        cells[index] += 1;
+    }
+    cells
+}
+
+/// Clockwise angle (0 at the top) and radius with cell aspect folded in.
+fn ring_key(cell: (u16, u16), cx: f32, cy: f32) -> (f32, f32) {
+    let dx = f32::from(cell.0) - cx;
+    let dy = (f32::from(cell.1) - cy) * 2.0;
+    (
+        dx.atan2(-dy).rem_euclid(std::f32::consts::TAU),
+        dx.hypot(dy),
+    )
+}
+
+struct Slice {
+    weight: f32,
+    color: Color,
+    legend: SmallStr<24>,
+}
+
+/// Paints one pie ring as solid background regions and writes the caption and
+/// colour-coded legend into its hole.
+fn draw_pie(buf: &mut Buffer, area: Rect, caption: &str, slices: &[Slice], theme: &Theme) {
+    let height = area.height.min(RING_HEIGHT);
+    if area.width < 8 || height < 4 {
+        return;
+    }
+    let width = area.width;
+    let (thick_x, thick_y) = if width >= 10 && height >= 6 {
+        (2u16, 1u16)
+    } else {
+        (1u16, 1u16)
+    };
+    let mut ring: Vec<(u16, u16)> = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            let hole = x >= thick_x
+                && x < width.saturating_sub(thick_x)
+                && y >= thick_y
+                && y < height.saturating_sub(thick_y);
+            if !hole {
+                ring.push((x, y));
+            }
         }
     }
-    let mut counter = Counter(0);
-    let _ = write_entry_label(&mut counter, name, used, total, value);
-    counter.0
-}
+    let cx = (f32::from(width) - 1.0) / 2.0;
+    let cy = (f32::from(height) - 1.0) / 2.0;
+    ring.sort_by(|a, b| {
+        let (aa, ar) = ring_key(*a, cx, cy);
+        let (ba, br) = ring_key(*b, cx, cy);
+        aa.total_cmp(&ba).then(ar.total_cmp(&br))
+    });
 
-/// Cells left for the bar on the label row of an entry of `area_width`.
-pub(crate) fn entry_bar_width(area_width: u16, label_len: usize) -> u16 {
-    let used = label_len.min(area_width as usize) as u16;
-    area_width.saturating_sub(used.saturating_add(1))
-}
-
-/// Writes `text` at `(x, y)`, clipped to `right`, and returns the next column.
-fn put(buf: &mut Buffer, x: u16, y: u16, right: u16, text: &str, style: Style) -> u16 {
-    let max = right.saturating_sub(x);
-    if max == 0 {
-        return x;
+    let weights: Vec<f32> = slices.iter().map(|slice| slice.weight).collect();
+    let cells = allocate(ring.len(), &weights);
+    let mut slot = 0;
+    for (index, count) in cells.iter().enumerate() {
+        for _ in 0..*count {
+            if let Some((x, y)) = ring.get(slot) {
+                let cell = &mut buf[(area.x + x, area.y + y)];
+                cell.set_symbol(" ");
+                cell.set_style(Style::default().bg(slices[index].color));
+            }
+            slot += 1;
+        }
     }
-    let slice = match text.char_indices().nth(max as usize) {
-        Some((i, _)) => &text[..i],
-        None => text,
+    // Never leave an unfilled hole-ring segment (for example no swap).
+    while slot < ring.len() {
+        if let Some((x, y)) = ring.get(slot) {
+            let cell = &mut buf[(area.x + x, area.y + y)];
+            cell.set_symbol(" ");
+            cell.set_style(Style::default().bg(theme.dim));
+        }
+        slot += 1;
+    }
+
+    let hole = Rect {
+        x: area.x + thick_x,
+        y: area.y + thick_y,
+        width: width.saturating_sub(thick_x * 2),
+        height: height.saturating_sub(thick_y * 2),
     };
-    buf.set_string(x, y, slice, style);
-    x + slice.chars().count() as u16
+    if hole.width < 4 || hole.height == 0 {
+        return;
+    }
+    buf.set_stringn(
+        hole.x,
+        hole.y,
+        caption,
+        hole.width as usize,
+        Style::default().fg(theme.muted),
+    );
+    for (index, slice) in slices.iter().enumerate() {
+        let y = hole.y + 1 + index as u16;
+        if y >= hole.bottom() {
+            break;
+        }
+        buf.set_stringn(hole.x, y, "■", 1, Style::default().fg(slice.color));
+        if hole.width > 2 {
+            buf.set_stringn(
+                hole.x + 2,
+                y,
+                slice.legend.as_str(),
+                (hole.width - 2) as usize,
+                Style::default().fg(theme.text),
+            );
+        }
+    }
 }
 
-/// Draws one labelled bar in `area`, using every row of the band.
-fn draw_entry(buf: &mut Buffer, area: Rect, label: &str, value: f32, color: Color, theme: &Theme) {
+/// Places the physical-memory and swap rings with three equal gaps.
+fn ring_rects(inner: Rect, ring_w: u16, ring_h: u16) -> Option<(Rect, Rect)> {
+    if inner.width < ring_w * 2 + 3 {
+        return None;
+    }
+    let extra = inner.width - ring_w * 2;
+    let base = extra / 3;
+    let rem = extra % 3;
+    let left_gap = base + u16::from(rem >= 1);
+    let mid_gap = base + u16::from(rem >= 2);
+    let x1 = inner.x + left_gap;
+    let x2 = x1 + ring_w + mid_gap;
+    Some((
+        Rect::new(x1, inner.y, ring_w, ring_h),
+        Rect::new(x2, inner.y, ring_w, ring_h),
+    ))
+}
+
+fn small(text: &str) -> SmallStr<24> {
+    let mut out = SmallStr::<24>::new();
+    let _ = write!(out, "{text}");
+    out
+}
+
+fn legend_line(prefix: &str, bytes: u64) -> SmallStr<24> {
+    let mut out = SmallStr::<24>::new();
+    let _ = write!(out, "{prefix} {}", compact_size(bytes));
+    out
+}
+
+fn draw_details(
+    buf: &mut Buffer,
+    area: Rect,
+    memory: &crate::metrics::MemorySnapshot,
+    values: &crate::bars::BarValues,
+    theme: &Theme,
+) {
     if area.width == 0 || area.height == 0 {
         return;
     }
-
-    let y = area.y;
-    let x = put(
-        buf,
-        area.x,
-        y,
-        area.right(),
-        label,
-        Style::default().fg(theme.muted),
+    let used_pct = values.ram.clamp(0.0, 1.0) * 100.0;
+    let swap_pct = values.swap.clamp(0.0, 1.0) * 100.0;
+    let freq = if memory.dram_freq_mhz > 0 {
+        format!("{}Mhz", memory.dram_freq_mhz)
+    } else {
+        "—".to_string()
+    };
+    let usage = format!("{} ({:.0}%)", compact_size(memory.used), used_pct);
+    let swap = format!(
+        "{}/{} ({:.0}%)",
+        compact_size(memory.swap_used),
+        compact_size(memory.swap_total),
+        swap_pct
     );
-
-    // The label sits on the first row; the bar fills what is left of it and
-    // the full width of any rows below.
-    let bar_x = x.saturating_add(1);
-    if bar_x < area.right() {
-        bar::draw_bar(buf, bar_x, y, area.right() - bar_x, value, color, theme.dim);
-    }
-    for row in 1..area.height {
-        bar::draw_bar(buf, area.x, y + row, area.width, value, color, theme.dim);
+    let lines = [
+        ("DRAM:", memory.dram.label().to_string()),
+        ("Freq:", freq),
+        ("Size:", compact_size(memory.total)),
+        ("Usage:", usage),
+        ("Swap:", swap),
+    ];
+    for (index, (label, value)) in lines.iter().enumerate() {
+        let y = area.y + index as u16;
+        if y >= area.bottom() {
+            break;
+        }
+        let mut head = SmallStr::<16>::new();
+        let _ = write!(head, "{label:<12}");
+        buf.set_stringn(
+            area.x,
+            y,
+            head.as_str(),
+            area.width as usize,
+            Style::default().fg(theme.muted),
+        );
+        let head_w = head.as_str().chars().count() as u16;
+        if head_w < area.width {
+            buf.set_stringn(
+                area.x + head_w,
+                y,
+                value,
+                (area.width - head_w) as usize,
+                Style::default().fg(theme.text),
+            );
+        }
     }
 }
 
@@ -138,72 +305,80 @@ pub fn render(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         "RAM",
         app.focused_panel() == Panel::Ram,
         app.focus_progress(Panel::Ram),
-        app.action_labels(Panel::Ram),
+        &[],
         theme,
     );
     if inner.width == 0 || inner.height == 0 {
         return;
     }
 
-    let ram = values.ram;
-    let mut ram_label = SmallStr::<64>::new();
-    let _ = write_entry_label(&mut ram_label, "RAM", memory.used, memory.total, ram);
-    let swap = values.swap;
-    let mut swap_label = SmallStr::<64>::new();
-    let _ = write_entry_label(
-        &mut swap_label,
-        "SWAP",
-        memory.swap_used,
-        memory.swap_total,
-        swap,
-    );
+    // Rings take up to 8 rows, then a one-row gap and five detail rows.
+    let ring_h = RING_HEIGHT.min(inner.height.saturating_sub(1 + DETAIL_ROWS));
+    let ring_w = RING_WIDTH.min((inner.width.saturating_sub(3)) / 2);
+    let show_rings = ring_h >= 4 && ring_w >= 8;
+    let mut detail_y = inner.y;
 
-    // One row per metric; any extra height stays free for the process table.
-    draw_entry(
-        buf,
-        Rect { height: 1, ..inner },
-        ram_label.as_str(),
-        ram,
-        bar::level_color(ram, theme),
-        theme,
-    );
-    if inner.height > 1 {
-        draw_entry(
-            buf,
-            Rect {
-                y: inner.y + 1,
-                height: 1,
-                ..inner
-            },
-            swap_label.as_str(),
-            swap,
-            bar::level_color(swap, theme),
-            theme,
-        );
+    if show_rings {
+        if let Some((ram_rect, swap_rect)) = ring_rects(inner, ring_w, ring_h) {
+            let used = values.ram.clamp(0.0, 1.0);
+            let cached = values.cached.clamp(0.0, 1.0);
+            let available = (1.0 - used).max(0.0);
+            let cached_bytes = memory.cached.min(memory.total);
+            let avail_bytes = memory.total.saturating_sub(memory.used);
+            let ram_slices = [
+                Slice {
+                    weight: used,
+                    color: theme.accent,
+                    legend: legend_line("Used", memory.used),
+                },
+                Slice {
+                    weight: available,
+                    color: theme.muted,
+                    legend: legend_line("Avail", avail_bytes),
+                },
+                Slice {
+                    weight: cached,
+                    color: theme.secondary,
+                    legend: legend_line("Cache", cached_bytes),
+                },
+            ];
+            draw_pie(buf, ram_rect, "MEMORY", &ram_slices, theme);
+
+            let swap_used = values.swap.clamp(0.0, 1.0);
+            let swap_slices = if memory.swap_total == 0 {
+                vec![Slice {
+                    weight: 1.0,
+                    color: theme.dim,
+                    legend: small("No swap"),
+                }]
+            } else {
+                vec![
+                    Slice {
+                        weight: swap_used,
+                        color: theme.accent,
+                        legend: legend_line("Used", memory.swap_used),
+                    },
+                    Slice {
+                        weight: (1.0 - swap_used).max(0.0),
+                        color: theme.muted,
+                        legend: legend_line(
+                            "Avail",
+                            memory.swap_total.saturating_sub(memory.swap_used),
+                        ),
+                    },
+                ]
+            };
+            draw_pie(buf, swap_rect, "SWAP", &swap_slices, theme);
+        }
+        detail_y = inner.y + ring_h + 1;
     }
-    if inner.height > 2 {
-        let cached = values.cached;
-        let mut cached_label = SmallStr::<64>::new();
-        let _ = write_entry_label(
-            &mut cached_label,
-            "CACHE",
-            memory.cached,
-            memory.total,
-            cached,
-        );
-        draw_entry(
-            buf,
-            Rect {
-                y: inner.y + 2,
-                height: 1,
-                ..inner
-            },
-            cached_label.as_str(),
-            cached,
-            theme.dim,
-            theme,
-        );
-    }
+
+    let detail_area = Rect {
+        y: detail_y,
+        height: inner.bottom().saturating_sub(detail_y),
+        ..inner
+    };
+    draw_details(buf, detail_area, &memory, values, theme);
 }
 
 #[cfg(test)]
@@ -213,7 +388,7 @@ mod tests {
     use ratatui::backend::TestBackend;
 
     use crate::config::Config;
-    use crate::metrics::{MemorySnapshot, Metrics, SystemSnapshot};
+    use crate::metrics::{DramType, MemorySnapshot, Metrics, SystemSnapshot};
 
     struct FixedMemory(MemorySnapshot);
 
@@ -255,49 +430,98 @@ mod tests {
     }
 
     #[test]
-    fn empty_snapshot_renders_without_panic() {
-        let text = render_to_string(&app(MemorySnapshot::default()), 40, 12);
+    fn empty_snapshot_renders_pies_and_detail_labels() {
+        let text = render_to_string(&app(MemorySnapshot::default()), 60, 18);
         assert!(text.contains("RAM"));
+        assert!(text.contains("MEMORY"));
         assert!(text.contains("SWAP"));
-        assert!(text.contains("0.0     B"));
+        assert!(text.contains("DRAM:"));
+        assert!(text.contains("Freq:"));
+        assert!(text.contains("Size:"));
+        assert!(text.contains("Usage:"));
+        assert!(text.contains("Swap:"));
     }
 
     #[test]
-    fn populated_snapshot_shows_human_readable_sizes() {
+    fn populated_snapshot_shows_pie_and_readable_details() {
+        const GIB: u64 = 1024 * 1024 * 1024;
         let memory = MemorySnapshot {
-            total: 8 * 1024 * 1024 * 1024,
-            used: 2 * 1024 * 1024 * 1024,
-            swap_total: 2 * 1024 * 1024 * 1024,
-            swap_used: 512 * 1024 * 1024,
-            cached: 0,
+            total: 8 * GIB,
+            used: 6 * GIB,
+            cached: GIB,
+            swap_total: 12 * GIB,
+            swap_used: 3 * GIB,
+            dram: DramType::Ddr3,
+            dram_freq_mhz: 1333,
         };
-        let text = render_to_string(&app(memory), 60, 12);
-        assert!(text.contains("2.0     G"));
-        assert!(text.contains("8.0     G"));
-        assert!(text.contains("512.0   M"));
-        assert!(text.contains("25%"));
+        let text = render_to_string(&app(memory), 60, 18);
+        assert!(text.contains("DDR3"), "{text}");
+        assert!(text.contains("1333Mhz"), "{text}");
+        assert!(text.contains("8.0G"), "{text}");
+        assert!(text.contains("6.0G (75%)"), "{text}");
+        assert!(text.contains("3.0G/12G (25%)"), "{text}");
+    }
+
+    #[test]
+    fn pie_regions_are_solid_backgrounds() {
+        let theme = &crate::theme::THEMES[0];
+        let slices = [
+            Slice {
+                weight: 0.5,
+                color: theme.accent,
+                legend: small("Used"),
+            },
+            Slice {
+                weight: 0.3,
+                color: theme.muted,
+                legend: small("Avail"),
+            },
+            Slice {
+                weight: 0.2,
+                color: theme.secondary,
+                legend: small("Cache"),
+            },
+        ];
+        let mut buf = Buffer::empty(Rect::new(0, 0, 22, 8));
+        draw_pie(&mut buf, Rect::new(0, 0, 22, 8), "MEMORY", &slices, theme);
+        let mut seen = std::collections::BTreeSet::new();
+        for y in 0..8 {
+            for x in 0..22 {
+                let hole = (2..20).contains(&x) && (1..7).contains(&y);
+                if hole {
+                    continue;
+                }
+                assert_eq!(buf[(x, y)].symbol(), " ", "ring carries no glyph");
+                let bg = buf[(x, y)].bg;
+                assert!(
+                    bg == theme.accent || bg == theme.muted || bg == theme.secondary,
+                    "ring cell ({x},{y}) has {bg:?}"
+                );
+                seen.insert(format!("{bg:?}"));
+            }
+        }
+        assert_eq!(seen.len(), 3, "used, available and cached regions");
+    }
+
+    #[test]
+    fn no_swap_draws_a_placeholder_ring() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        let memory = MemorySnapshot {
+            total: 8 * GIB,
+            used: 2 * GIB,
+            ..MemorySnapshot::default()
+        };
+        let text = render_to_string(&app(memory), 60, 18);
+        assert!(text.contains("No swap"), "{text}");
+        assert!(text.contains("0B/0B (0%)"), "{text}");
     }
 
     #[test]
     fn tiny_areas_render_without_panic() {
         let app = app(MemorySnapshot::default());
-        for (w, h) in [(1, 1), (2, 2), (5, 3), (20, 1)] {
+        for (w, h) in [(1, 1), (2, 2), (5, 3), (20, 1), (40, 8)] {
             let _ = render_to_string(&app, w, h);
         }
-    }
-
-    #[test]
-    fn single_inner_row_shows_ram_only() {
-        let text = render_to_string(&app(MemorySnapshot::default()), 40, 3);
-        assert!(text.contains("RAM"));
-        assert!(!text.contains("SWAP"));
-    }
-
-    #[test]
-    fn tall_panel_uses_extra_rows_for_bars() {
-        let text = render_to_string(&app(MemorySnapshot::default()), 40, 12);
-        // Empty bars are padded with spaces after their labels.
-        assert!(text.matches(' ').count() > 8);
     }
 
     #[test]

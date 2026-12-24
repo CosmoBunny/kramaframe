@@ -26,9 +26,6 @@ const MAX_CORES: usize = 8;
 /// Smallest plot width left beside the CPU thread box.
 const MIN_GRAPH_WIDTH: u16 = 8;
 
-/// Bytes in one gibibyte, for cached-memory axis labels.
-const GIB: f32 = 1024.0 * 1024.0 * 1024.0;
-
 /// A label stored without allocating.
 type Label = SmallStr<24>;
 
@@ -38,7 +35,6 @@ pub enum GraphKind {
     Net,
     Gpu,
     Cpu,
-    Ram,
     Disk,
 }
 
@@ -48,7 +44,6 @@ impl GraphKind {
             GraphKind::Net => "NET GRAPH",
             GraphKind::Gpu => "GPU GRAPH",
             GraphKind::Cpu => "CPU GRAPH",
-            GraphKind::Ram => "RAM GRAPH",
             GraphKind::Disk => "DISK GRAPH",
         }
     }
@@ -58,7 +53,6 @@ impl GraphKind {
             GraphKind::Net => Panel::Net,
             GraphKind::Gpu => Panel::Gpu,
             GraphKind::Cpu => Panel::Cpu,
-            GraphKind::Ram => Panel::Ram,
             GraphKind::Disk => Panel::Disk,
         }
     }
@@ -356,78 +350,6 @@ fn render_content(
                 }
                 draw_current(buf, inner, value.as_str(), theme);
             }
-        }
-        GraphKind::Ram => {
-            // Upper half: used RAM. Lower half: page cache.
-            let ram_range = history.ram_range();
-            let cached_range = history.cached_range();
-            let show_cached = inner.height >= 5;
-
-            let left_top = percent_label(ram_range.max);
-            let (right_top, right_bottom) = if show_cached {
-                (gib_label(cached_range.max), gib_label(cached_range.min))
-            } else {
-                (Label::new(), Label::new())
-            };
-            let plot = draw_axes(
-                buf,
-                inner,
-                [
-                    left_top.as_str(),
-                    "0%",
-                    right_top.as_str(),
-                    right_bottom.as_str(),
-                ],
-                theme.accent,
-                theme.secondary,
-                theme.dim,
-            );
-
-            let (top, bottom) = if show_cached {
-                halves(plot)
-            } else {
-                (plot, Rect::default())
-            };
-
-            let ram_columns = cell_columns(&history.ram, top, style);
-            graph::render_ranged(
-                buf,
-                top,
-                &[line_from(&ram_columns, theme.accent, theme)],
-                ram_range.min / 100.0,
-                (ram_range.max / 100.0).max(0.01),
-                style,
-                false,
-            );
-            if bottom.height > 0 {
-                let total_gib = history.ram_total() as f32 / GIB;
-                let (cached_min, cached_max) = if total_gib > 0.0 {
-                    (
-                        (cached_range.min / total_gib).clamp(0.0, 1.0),
-                        (cached_range.max / total_gib).clamp(0.01, 1.0),
-                    )
-                } else {
-                    (0.0, 1.0)
-                };
-                let cached_columns = cell_columns(&history.ram_cached, bottom, style);
-                graph::render_ranged(
-                    buf,
-                    bottom,
-                    &[line_from(&cached_columns, theme.secondary, theme)],
-                    cached_min,
-                    cached_max,
-                    style,
-                    true,
-                );
-            }
-            let mut value = Label::new();
-            let _ = write!(
-                value,
-                "{:.0}% {:.0}%",
-                last(&history.ram) * 100.0,
-                last(&history.ram_cached) * 100.0
-            );
-            draw_current(buf, inner, value.as_str(), theme);
         }
         GraphKind::Net => {
             let net_range = history.net_range();
@@ -1069,11 +991,6 @@ fn bytes_label(bytes: u64) -> Label {
     label
 }
 
-fn gib_label(gib: f32) -> Label {
-    let bytes = (gib.max(0.0) as f64 * GIB as f64).min(u64::MAX as f64) as u64;
-    bytes_label(bytes)
-}
-
 /// Number of dot columns a graph style samples per cell row.
 fn column_width(area: Rect, style: crate::config::GraphStyle) -> usize {
     match style {
@@ -1571,6 +1488,7 @@ mod tests {
                 cached: 2 * gib,
                 swap_total: 2 * gib,
                 swap_used: gib,
+                ..MemorySnapshot::default()
             },
             net: NetworkSnapshot {
                 rx_rate: 2048.0,
@@ -1602,10 +1520,6 @@ mod tests {
         let cpu = render_to_string(&app, 40, 14, GraphKind::Cpu);
         assert!(cpu.contains('%'), "cpu axis missing:\n{cpu}");
         assert!(cpu.contains('℃'), "temp axis missing:\n{cpu}");
-
-        let ram = render_to_string(&app, 40, 14, GraphKind::Ram);
-        assert!(ram.contains('%'), "ram axis missing:\n{ram}");
-        assert!(ram.contains('G'), "cached axis missing:\n{ram}");
 
         let net = render_to_string(&app, 40, 14, GraphKind::Net);
         assert!(net.contains("/s"), "net axis missing:\n{net}");
@@ -1640,7 +1554,7 @@ mod tests {
     fn tiny_area_does_not_panic() {
         // One cell leaves no inner area after the border.
         for (w, h, kind) in [
-            (1, 1, GraphKind::Ram),
+            (1, 1, GraphKind::Net),
             (2, 2, GraphKind::Net),
             (3, 2, GraphKind::Gpu),
             (8, 4, GraphKind::Cpu),
@@ -1686,7 +1600,6 @@ mod tests {
         let mut app = app(snapshot);
         for kind in [
             GraphKind::Cpu,
-            GraphKind::Ram,
             GraphKind::Net,
             GraphKind::Gpu,
             GraphKind::Disk,

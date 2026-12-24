@@ -17,6 +17,56 @@ pub struct CpuSnapshot {
     pub temp_c: Option<f32>,
 }
 
+/// Memory type reported by SMBIOS/EDAC when readable.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DramType {
+    #[default]
+    Unknown,
+    Ddr2,
+    Ddr3,
+    Ddr4,
+    Ddr5,
+    Lpddr3,
+    Lpddr4,
+    Lpddr5,
+}
+
+impl DramType {
+    pub fn label(self) -> &'static str {
+        match self {
+            DramType::Unknown => "Unknown",
+            DramType::Ddr2 => "DDR2",
+            DramType::Ddr3 => "DDR3",
+            DramType::Ddr4 => "DDR4",
+            DramType::Ddr5 => "DDR5",
+            DramType::Lpddr3 => "LPDDR3",
+            DramType::Lpddr4 => "LPDDR4",
+            DramType::Lpddr5 => "LPDDR5",
+        }
+    }
+
+    pub fn parse(text: &str) -> Self {
+        let upper = text.to_ascii_uppercase();
+        if upper.contains("LPDDR5") {
+            DramType::Lpddr5
+        } else if upper.contains("LPDDR4") {
+            DramType::Lpddr4
+        } else if upper.contains("LPDDR3") {
+            DramType::Lpddr3
+        } else if upper.contains("DDR5") {
+            DramType::Ddr5
+        } else if upper.contains("DDR4") {
+            DramType::Ddr4
+        } else if upper.contains("DDR3") {
+            DramType::Ddr3
+        } else if upper.contains("DDR2") {
+            DramType::Ddr2
+        } else {
+            DramType::Unknown
+        }
+    }
+}
+
 /// Memory usage in bytes.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MemorySnapshot {
@@ -26,6 +76,9 @@ pub struct MemorySnapshot {
     pub cached: u64,
     pub swap_total: u64,
     pub swap_used: u64,
+    /// Installed memory type and clock, when firmware exposes them.
+    pub dram: DramType,
+    pub dram_freq_mhz: u32,
 }
 
 /// One network interface with cumulative counters and current rates.

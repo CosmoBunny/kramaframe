@@ -128,6 +128,7 @@ mod tests {
                 cached: 10,
                 swap_total: 100,
                 swap_used: 20,
+                ..MemorySnapshot::default()
             },
             gpu: crate::metrics::GpuSnapshot {
                 usage: gpu,

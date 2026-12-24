@@ -10,7 +10,7 @@ use super::disk::DiskProbe;
 use super::gpu::Gpu;
 use super::net as netmod;
 use super::{
-    CpuSnapshot, MemorySnapshot, Metrics, NetInterface, NetworkSnapshot, ProcessInfo,
+    CpuSnapshot, DramType, MemorySnapshot, Metrics, NetInterface, NetworkSnapshot, ProcessInfo,
     SystemSnapshot,
 };
 
@@ -151,6 +151,8 @@ pub struct Procfs {
     process_rows: usize,
     /// CPU model name, read once from `/proc/cpuinfo`.
     cpu_model: String,
+    /// Installed DRAM type and clock, probed once from SMBIOS/EDAC.
+    dram: (DramType, u32),
     /// Smoothed activeness history per pid.
     activity: HashMap<u32, Activity>,
     /// Disk mounts, throughput and health sampler.
@@ -179,6 +181,7 @@ impl Procfs {
             cached_processes: Vec::new(),
             process_rows: MAX_PROCESSES,
             cpu_model: parse_cpuinfo_model(&read_file(PROC_CPUINFO)),
+            dram: probe_dram(),
             activity: HashMap::new(),
             disk: DiskProbe::new(),
             disk_active: false,
@@ -372,7 +375,9 @@ impl Default for Procfs {
 impl Metrics for Procfs {
     fn sample(&mut self) -> SystemSnapshot {
         let cpu = self.sample_cpu();
-        let memory = parse_meminfo(&read_file(PROC_MEMINFO));
+        let mut memory = parse_meminfo(&read_file(PROC_MEMINFO));
+        memory.dram = self.dram.0;
+        memory.dram_freq_mhz = self.dram.1;
         let load = parse_loadavg(&read_file(PROC_LOADAVG));
         let uptime_secs = parse_uptime(&read_file(PROC_UPTIME));
         let processes = self.sample_processes();
@@ -625,6 +630,73 @@ fn parse_cpuinfo_mhz(content: &str) -> u32 {
     0
 }
 
+/// First integer in a dmidecode speed field: `1600 MT/s` -> `1600`.
+fn parse_dram_speed(value: &str) -> u32 {
+    value
+        .split_whitespace()
+        .next()
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(0)
+}
+
+/// Pulls the first known DRAM type and speed out of `dmidecode -t memory`.
+fn parse_dmidecode_memory(text: &str) -> (DramType, u32) {
+    let mut kind = DramType::Unknown;
+    let mut configured = 0_u32;
+    let mut speed = 0_u32;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(value) = line.strip_prefix("Type:") {
+            let parsed = DramType::parse(value);
+            if kind == DramType::Unknown && parsed != DramType::Unknown {
+                kind = parsed;
+            }
+        } else if let Some(value) = line.strip_prefix("Configured Memory Speed:")
+            && configured == 0
+        {
+            configured = parse_dram_speed(value);
+        } else if let Some(value) = line.strip_prefix("Configured Clock Speed:")
+            && configured == 0
+        {
+            configured = parse_dram_speed(value);
+        } else if let Some(value) = line.strip_prefix("Speed:")
+            && speed == 0
+        {
+            speed = parse_dram_speed(value);
+        }
+    }
+    let freq = if configured > 0 { configured } else { speed };
+    (kind, freq)
+}
+
+/// Best-effort DRAM probe: `dmidecode` needs root, so fall back to EDAC
+/// sysfs and finally an honest unknown.
+fn probe_dram() -> (DramType, u32) {
+    if let Ok(output) = std::process::Command::new("dmidecode")
+        .args(["-t", "memory"])
+        .output()
+        && output.status.success()
+    {
+        let text = String::from_utf8_lossy(&output.stdout);
+        let parsed = parse_dmidecode_memory(&text);
+        if parsed.0 != DramType::Unknown || parsed.1 > 0 {
+            return parsed;
+        }
+    }
+    for path in [
+        "/sys/devices/system/edac/mc/mc0/dimm0/dimm_mtype",
+        "/sys/devices/system/edac/mc/mc0/dimm0/dimm_dev_type",
+    ] {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            let kind = DramType::parse(&text);
+            if kind != DramType::Unknown {
+                return (kind, 0);
+            }
+        }
+    }
+    (DramType::Unknown, 0)
+}
+
 /// Parses `/proc/meminfo` into byte counts.
 ///
 /// `used` prefers `MemTotal - MemAvailable` and falls back to
@@ -674,6 +746,7 @@ fn parse_meminfo(content: &str) -> MemorySnapshot {
         cached: cached.saturating_add(sreclaimable),
         swap_total,
         swap_used: swap_total.saturating_sub(swap_free),
+        ..MemorySnapshot::default()
     }
 }
 
@@ -994,5 +1067,32 @@ Cached:          150 kB
     fn statm_resident_is_the_second_field() {
         assert_eq!(parse_statm_resident("1234 56 78 9 0 10 0"), 56);
         assert_eq!(parse_statm_resident(""), 0);
+    }
+
+    #[test]
+    fn dmidecode_memory_reads_type_and_configured_speed() {
+        let text = "\
+Memory Device
+\tSize: 4096 MB
+\tType: DDR3
+\tSpeed: 1600 MT/s
+\tConfigured Memory Speed: 1333 MT/s
+\tType: Unknown
+\tSpeed: 999 MT/s
+";
+        assert_eq!(
+            parse_dmidecode_memory(text),
+            (DramType::Ddr3, 1333),
+            "configured speed wins and subsequent devices do not override"
+        );
+        let no_configured = "Type: DDR4\nSpeed: 3200 MT/s\n";
+        assert_eq!(
+            parse_dmidecode_memory(no_configured),
+            (DramType::Ddr4, 3200)
+        );
+        assert_eq!(
+            parse_dmidecode_memory("Type: Unknown\n"),
+            (DramType::Unknown, 0)
+        );
     }
 }

@@ -16,7 +16,7 @@ use crate::layout::{self, Dir, Edges, Mode, PANEL_COUNT, Panel, PanelSet, Tiling
 use crate::metrics::{Metrics, ProcessInfo, SystemSnapshot};
 use crate::profile::{Profile, Section};
 use crate::theme::Theme;
-use crate::ui::{bar, cpu, frame, memory};
+use crate::ui::{bar, cpu, frame};
 
 /// Smallest sibling area, as a share of the larger one, that `Alt+O` will
 /// rotate: below this the split is too lopsided to transpose.
@@ -1606,6 +1606,8 @@ impl App {
             // menu opens with `m` or `Esc`.
             (Panel::Process, Some(_)) => &[],
             (Panel::Monitor, Some(_)) => &[],
+            // RAM is a fixed pie + detail readout with no mode toggle.
+            (Panel::Ram, Some(_)) => &[],
             (Panel::Cpu, Some(Mode::Graph)) => &["freq"],
             (_, Some(Mode::Detail)) => &["graph"],
             (_, Some(Mode::Graph)) => &["detail"],
@@ -1656,6 +1658,8 @@ impl App {
         hash.u64(snap.memory.cached);
         hash.u64(snap.memory.swap_total);
         hash.u64(snap.memory.swap_used);
+        hash.str(snap.memory.dram.label());
+        hash.u32(snap.memory.dram_freq_mhz);
 
         for load in snap.load {
             hash.u32(quantize(load, 100.0));
@@ -1788,28 +1792,10 @@ impl App {
         }
 
         if self.panels.mode(Panel::Ram) == Some(Mode::Detail) {
-            let inner = panel_inner(self.rects[Panel::Ram.index()]);
-            if inner.width > 0 && inner.height > 0 {
-                let memory = &self.snapshot.memory;
-                let entries = [
-                    ("RAM", memory.used, memory.total, values.ram),
-                    ("SWAP", memory.swap_used, memory.swap_total, values.swap),
-                    ("CACHE", memory.cached, memory.total, values.cached),
-                ];
-                for (index, (name, used, total, value)) in entries.into_iter().enumerate() {
-                    if index as u16 >= inner.height {
-                        break;
-                    }
-                    let label_len = memory::entry_label_len(name, used, total, value);
-                    let width = memory::entry_bar_width(inner.width, label_len);
-                    hash.u32(bars::percent(value));
-                    // Cached is drawn muted rather than by load band.
-                    if name != "CACHE" {
-                        hash.u32(u32::from(bar::level_index(value)));
-                    }
-                    hash.u32(u32::from(bars::bar_steps(value, width)));
-                }
-            }
+            // Pie boundaries and eased detail percentages.
+            hash.u32(quantize(values.ram, 1000.0));
+            hash.u32(quantize(values.swap, 1000.0));
+            hash.u32(quantize(values.cached, 1000.0));
         }
 
         if self.panels.mode(Panel::Gpu) == Some(Mode::Detail) {
@@ -1954,6 +1940,7 @@ mod tests {
                 swap_total: 2_000,
                 swap_used: 500,
                 cached: 0,
+                ..MemorySnapshot::default()
             },
             load: [0.5, 0.25, 0.1],
             uptime_secs: 1234,
@@ -2676,12 +2663,12 @@ mod tests {
         app.handle_key(KeyCode::Char('f'));
         assert!(!app.cpu_freq_view());
 
-        // RAM still has [g]raph / [d]etail actions.
+        // RAM is a fixed pie + detail view without mode actions.
         app.handle_key_event(key(KeyCode::Right, KeyModifiers::ALT));
         assert_eq!(app.focused_panel(), Panel::Ram);
         assert_eq!(app.panel_mode(Panel::Ram), Some(Mode::Detail));
+        assert!(app.action_labels(Panel::Ram).is_empty());
         app.handle_key(KeyCode::Char('g'));
-        assert_eq!(app.panel_mode(Panel::Ram), Some(Mode::Graph));
         app.handle_key(KeyCode::Char('d'));
         assert_eq!(app.panel_mode(Panel::Ram), Some(Mode::Detail));
 
@@ -3004,27 +2991,18 @@ mod tests {
     }
 
     #[test]
-    fn signature_tracks_bar_cells_within_one_percent() {
+    fn signature_tracks_pie_boundaries_within_one_percent() {
         let (mut app, _) = make_app();
-        let ram = app.panel_rect(Panel::Ram);
-        let inner_width = ram.width - 2;
-        let memory = &app.snapshot().memory;
-        // Use the label width at the low values the pair search probes.
-        let label_len = crate::ui::memory::entry_label_len("RAM", memory.used, memory.total, 0.0);
-        let width = crate::ui::memory::entry_bar_width(inner_width, label_len);
-        assert!(width > 0, "test panel should draw RAM bars");
-
-        // Find two values inside one displayed percent whose filled cell
-        // count differs, so only the bar pixels actually change.
+        // Find two values inside one displayed percent whose finer quantized
+        // ring boundary still differs, so the pie pixels actually change.
         let pair = (1..10_000).find_map(|step| {
             let a = step as f32 / 10_000.0;
             let b = (step + 1) as f32 / 10_000.0;
             (crate::bars::percent(a) == crate::bars::percent(b)
-                && crate::ui::bar::level_index(a) == crate::ui::bar::level_index(b)
-                && crate::bars::bar_steps(a, width) != crate::bars::bar_steps(b, width))
+                && quantize(a, 1000.0) != quantize(b, 1000.0))
             .then_some((a, b))
         });
-        let (a, b) = pair.expect("a bar boundary should fall inside a percent");
+        let (a, b) = pair.expect("a pie boundary should fall inside a percent");
 
         app.displayed.ram = a;
         let first = app.frame_signature();
@@ -3032,7 +3010,7 @@ mod tests {
         let second = app.frame_signature();
         assert_ne!(
             first, second,
-            "a bar cell moving within one percent must dirty the frame"
+            "a pie boundary moving within one percent must dirty the frame"
         );
     }
 
