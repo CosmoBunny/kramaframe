@@ -18,8 +18,12 @@ use crate::ui::graph;
 use crate::ui::graphs::{cell_columns, halves, line_from};
 use crate::ui::memory::human_bytes_compact;
 
+/// Fixed 1 MB/s axis for both directions: the graph position never rescales
+/// with traffic, so rows stay comparable and still.
+const NET_GRAPH_MAX: f32 = 1024.0 * 1024.0;
+
 /// Smallest row that still carries totals and both rates.
-const MIN_ROW_HEIGHT: u16 = 4;
+const MIN_ROW_HEIGHT: u16 = 5;
 /// Number of rows drawn at most, matching the process monitor.
 const MAX_ROWS: usize = 4;
 
@@ -113,20 +117,6 @@ fn draw_rows(
         visible.truncate(rows);
     }
 
-    // Shared scales so parallel rows compare actual throughput.
-    let mut tx_max = 0.0_f32;
-    let mut rx_max = 0.0_f32;
-    for interface in &visible {
-        tx_max = tx_max.max(interface.tx_rate);
-        rx_max = rx_max.max(interface.rx_rate);
-        if let Some(track) = app.history().net_track(&interface.name) {
-            tx_max = tx_max.max(track.tx.max());
-            rx_max = rx_max.max(track.rx.max());
-        }
-    }
-    let tx_max = tx_max.max(1.0);
-    let rx_max = rx_max.max(1.0);
-
     let gaps = rows.saturating_sub(1);
     let content = available.saturating_sub(gaps);
     let base = content / rows;
@@ -152,8 +142,6 @@ fn draw_rows(
             graph_area,
             app.history().net_track(&interface.name),
             theme,
-            tx_max,
-            rx_max,
         );
         draw_sidebar(buf, sidebar_x, row, interface, theme, border);
         y += height as u16;
@@ -184,8 +172,6 @@ fn draw_interface_graph(
     area: Rect,
     track: Option<&crate::history::NetTrack>,
     theme: &Theme,
-    tx_max: f32,
-    rx_max: f32,
 ) {
     if area.width < 4 || area.height == 0 {
         return;
@@ -199,10 +185,11 @@ fn draw_interface_graph(
                 top,
                 &[line_from(&columns, theme.accent, theme)],
                 0.0,
-                tx_max,
+                NET_GRAPH_MAX,
                 GraphStyle::Eighths,
                 false,
             );
+            clear_lowest(buf, top);
         }
         if bottom.height > 0 {
             let columns = cell_columns(&track.rx, bottom, GraphStyle::Eighths);
@@ -211,10 +198,23 @@ fn draw_interface_graph(
                 bottom,
                 &[line_from(&columns, theme.secondary, theme)],
                 0.0,
-                rx_max,
+                NET_GRAPH_MAX,
                 GraphStyle::Eighths,
                 true,
             );
+            clear_lowest(buf, bottom);
+        }
+    }
+}
+
+/// The shallowest eighth (`▁` / `▔`) reads as idle noise, not traffic.
+fn clear_lowest(buf: &mut Buffer, area: Rect) {
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            let cell = &mut buf[(x, y)];
+            if cell.symbol() == "▁" || cell.symbol() == "▔" {
+                cell.set_symbol(" ");
+            }
         }
     }
 }
@@ -233,7 +233,7 @@ fn draw_sidebar(
     if x + 4 >= right || area.height < 3 {
         return;
     }
-    let box_height = area.height.min(4);
+    let box_height = area.height.min(5);
     let top = area.y + area.height.saturating_sub(box_height) / 2;
     let bottom = top + box_height - 1;
     let border = Style::default().fg(border_color);
@@ -283,27 +283,28 @@ fn draw_sidebar(
             field_w,
             Style::default().fg(theme.accent),
         );
+        row += 1;
+    }
+    if row < bottom {
+        let mut rates = SmallStr::<48>::new();
+        let _ = write!(
+            rates,
+            "↑ {} | ↓ {}",
+            compact_rate(interface.tx_rate),
+            compact_rate(interface.rx_rate)
+        );
+        buf.set_stringn(
+            field_x,
+            row,
+            rates.as_str(),
+            field_w,
+            Style::default().fg(theme.muted),
+        );
     }
 
-    // Bottom border carries the live rates where the monitor puts the PID.
+    // Plain bottom border; the live rates are inside the box above.
     put(buf, x, bottom, "└", border);
-    let mut rates = SmallStr::<48>::new();
-    let _ = write!(
-        rates,
-        "↑ {} | ↓ {}",
-        compact_rate(interface.tx_rate),
-        compact_rate(interface.rx_rate)
-    );
-    let room = right.saturating_sub(x + 1) as usize;
-    let clipped = clip(rates.as_str(), room);
-    buf.set_stringn(
-        x + 1,
-        bottom,
-        clipped,
-        room,
-        Style::default().fg(theme.muted),
-    );
-    for fill in (x + 1 + clipped.chars().count() as u16)..right {
+    for fill in (x + 1)..right {
         put(buf, fill, bottom, "─", border);
     }
     put(buf, right, bottom, "┤", border);
@@ -402,6 +403,22 @@ mod tests {
         assert!(text.contains("↑ 6MB/s | ↓ 2MB/s"), "{text}");
         assert!(text.contains("↓ 15.0 G"), "{text}");
         assert!(text.contains("↑ 2.0 M"), "{text}");
+        assert!(
+            text.contains("└────"),
+            "bottom border should be plain: {text}"
+        );
+    }
+
+    #[test]
+    fn lowest_eighth_glyphs_are_cleared() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 3, 2));
+        buf[(0, 0)].set_symbol("▁");
+        buf[(1, 0)].set_symbol("▄");
+        buf[(2, 1)].set_symbol("▔");
+        clear_lowest(&mut buf, Rect::new(0, 0, 3, 2));
+        assert_eq!(buf[(0, 0)].symbol(), " ");
+        assert_eq!(buf[(1, 0)].symbol(), "▄");
+        assert_eq!(buf[(2, 1)].symbol(), " ");
     }
 
     #[test]
