@@ -1,4 +1,4 @@
-name: kramatop Release
+name: ktop Release
 
 on:
   push:
@@ -58,21 +58,22 @@ jobs:
         if: matrix.archive == 'tar.gz'
         shell: bash
         run: |
-          mkdir -p out
-          tar -czf "out/kramatop_${{ matrix.name }}.tar.gz" \
-            -C "target/${{ matrix.target }}/dist" kramatop
+          mkdir -p out stage
+          cp "target/${{ matrix.target }}/dist/kramatop" stage/ktop
+          tar -czf "out/ktop_${{ matrix.name }}.tar.gz" -C stage ktop
 
       - name: Package (windows)
         if: matrix.archive == 'zip'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path out | Out-Null
-          Compress-Archive -Path "target/${{ matrix.target }}/dist/kramatop.exe" `
-            -DestinationPath "out/kramatop_${{ matrix.name }}.zip"
+          New-Item -ItemType Directory -Force -Path out, stage | Out-Null
+          Copy-Item "target/${{ matrix.target }}/dist/kramatop.exe" "stage/ktop.exe"
+          Compress-Archive -Path "stage/ktop.exe" `
+            -DestinationPath "out/ktop_${{ matrix.name }}.zip"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: kramatop-${{ matrix.name }}
+          name: ktop-${{ matrix.name }}
           path: out/*
           if-no-files-found: error
 

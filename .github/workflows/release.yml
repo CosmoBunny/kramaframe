@@ -1,4 +1,4 @@
-name: Release
+name: kviz Release
 
 on:
   push:
@@ -61,21 +61,22 @@ jobs:
         if: matrix.archive == 'tar.gz'
         shell: bash
         run: |
-          mkdir -p out
-          tar -czf "out/kramaviz_${{ matrix.name }}.tar.gz" \
-            -C "target/${{ matrix.target }}/dist" kramaviz
+          mkdir -p out stage
+          cp "target/${{ matrix.target }}/dist/kramaviz" stage/kviz
+          tar -czf "out/kviz_${{ matrix.name }}.tar.gz" -C stage kviz
 
       - name: Package (windows)
         if: matrix.archive == 'zip'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path out | Out-Null
-          Compress-Archive -Path "target/${{ matrix.target }}/dist/kramaviz.exe" `
-            -DestinationPath "out/kramaviz_${{ matrix.name }}.zip"
+          New-Item -ItemType Directory -Force -Path out, stage | Out-Null
+          Copy-Item "target/${{ matrix.target }}/dist/kramaviz.exe" "stage/kviz.exe"
+          Compress-Archive -Path "stage/kviz.exe" `
+            -DestinationPath "out/kviz_${{ matrix.name }}.zip"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: kramaviz-${{ matrix.name }}
+          name: kviz-${{ matrix.name }}
           path: out/*
           if-no-files-found: error
 
